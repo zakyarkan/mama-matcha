@@ -1,4 +1,4 @@
-const CACHE = 'mamamatcha-v1';
+const CACHE = 'mamamatcha-v3';
 const FILES = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
@@ -6,10 +6,21 @@ self.addEventListener('activate', e => {
   self.clients.claim();
 });
 self.addEventListener('fetch', e => {
-  if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
-  // network-first so updates arrive when online; fall back to cache when offline
+  const url = new URL(e.request.url);
+  if (e.request.method !== 'GET' || url.origin !== location.origin) return;
+  const put = (req, r) => { if (r && r.ok) { const copy = r.clone(); caches.open(CACHE).then(c => c.put(req, copy)); } return r; };
+
+  // Gambar menu: pakai cache dulu (cepat & offline), lalu perbarui di belakang layar
+  if (url.pathname.includes('/img/')) {
+    e.respondWith(caches.match(e.request).then(hit => {
+      const net = fetch(e.request).then(r => put(e.request, r)).catch(() => null);
+      return hit || net.then(r => r || Response.error());
+    }));
+    return;
+  }
+  // File aplikasi: utamakan internet supaya update cepat masuk, kalau offline pakai cache
   e.respondWith(
-    fetch(e.request).then(r => { const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); return r; })
+    fetch(e.request).then(r => put(e.request, r))
       .catch(() => caches.match(e.request, {ignoreSearch: true}).then(r => r || caches.match('./index.html')))
   );
 });
