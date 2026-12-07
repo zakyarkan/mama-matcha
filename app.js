@@ -1,6 +1,6 @@
 /* Kasir Mamamatcha — logika aplikasi */
 /* ================= DATA ================= */
-const K = {settings:'mm_settings', tx:'mm_tx', session:'mm_session', shifts:'mm_shifts', stock:'mm_stock'};
+const K = {settings:'mm_settings', tx:'mm_tx', session:'mm_session', shifts:'mm_shifts', stock:'mm_stock', exp:'mm_exp'};
 const DEFAULT_MENU = [
   ['Matcha OG',13000],['Strawberry Cream Matcha',16000],['Matcha Cookies',16000],['Choco Matcha',16000],
   ['Matcha Cloud',15000],['Honey Matcha',15000],['Coconut Matcha',15000],['Milk Tea',16000],
@@ -111,7 +111,9 @@ function sumUse(list){
   return u;
 }
 
-function saveAll(){ save(K.settings,S); save(K.tx,TX); save(K.session,SESSION); save(K.shifts,SHIFTS); save(K.stock,STK); }
+// Pengeluaran tunai: {id, ts, outlet, employee, desc, amount, voided}
+let EXP = load(K.exp, []);
+function saveAll(){ save(K.settings,S); save(K.tx,TX); save(K.session,SESSION); save(K.shifts,SHIFTS); save(K.stock,STK); save(K.exp,EXP); }
 
 /* ================= HELPERS ================= */
 const $ = s => document.querySelector(s);
@@ -342,6 +344,10 @@ function summarize(a,b){
   r.items = Object.entries(r.byItem).sort((x,y)=>y[1].qty-x[1].qty);
   r.emps = Object.entries(r.byEmp).sort((x,y)=>y[1].sum-x[1].sum);
   r.list = list;
+  r.exps = EXP.filter(e=>!e.voided && e.ts>=a && e.ts<b).sort((x,y)=>x.ts-y.ts);
+  r.expense = r.exps.reduce((s,e)=>s+e.amount,0);
+  r.cashNet = (r.byMethod['Tunai']?.sum||0) - r.expense;   // uang tunai yang seharusnya ada di laci
+  r.net = r.omzet - r.expense;
   return r;
 }
 function vLaporan(){
@@ -360,6 +366,12 @@ function vLaporan(){
     </div>
     <div class="card"><b>Per metode bayar</b>
       ${Object.entries(r.byMethod).map(([m,v])=>`<div class="kv"><span>${m} <span class="muted small">(${v.n})</span></span><b>${rp(v.sum)}</b></div>`).join('')}
+    </div>
+    <div class="card"><b>Pengeluaran tunai</b>
+      ${r.exps.length? r.exps.map(e=>`<div class="kv"><span>${esc(e.desc)} <span class="muted small">${fTime(e.ts)} · ${esc(e.employee)}</span></span><b>${rp(e.amount)}</b></div>`).join('') : '<p class="muted small">Tidak ada pengeluaran.</p>'}
+      <div class="kv"><span>Total pengeluaran</span><b style="color:var(--red)">− ${rp(r.expense)}</b></div>
+      <div class="kv"><span><b>Uang tunai di laci</b><div class="small muted">tunai − pengeluaran</div></span><b style="font-size:16px">${rp(r.cashNet)}</b></div>
+      <div class="kv"><span>Pendapatan bersih <span class="muted small">(omzet − pengeluaran)</span></span><b>${rp(r.net)}</b></div>
     </div>
     <div class="card"><b>Menu terlaris</b>
       ${r.items.length? r.items.map(([n,v],i)=>`<div style="padding:7px 0"><div class="row"><span class="grow">${i+1}. ${esc(n)}</span><span class="small muted">${rp(v.sum)}</span><b style="min-width:52px;text-align:right">${v.qty} cup</b></div><div class="bar"><i style="width:${v.qty/maxQ*100}%"></i></div></div>`).join('') : '<p class="muted small">Belum ada penjualan.</p>'}
@@ -392,6 +404,12 @@ function shiftText(start=SESSION.shiftStart||sod(Date.now()), end=Date.now(), au
   L.push('');
   L.push('*Pembayaran*');
   Object.entries(r.byMethod).forEach(([m,v])=>L.push(`• ${m}: ${rp(v.sum)} (${v.n} trx)`));
+  L.push('');
+  L.push('*Pengeluaran (tunai)*');
+  if(r.exps.length) r.exps.forEach(e=>L.push(`• ${e.desc}: ${rp(e.amount)}`)); else L.push('-');
+  if(r.exps.length) L.push(`Total pengeluaran: ${rp(r.expense)}`);
+  L.push(`*Uang tunai di laci: ${rp(r.cashNet)}*`);
+  L.push(`Pendapatan bersih: ${rp(r.net)}`);
   L.push('');
   L.push('*Menu terlaris*');
   if(r.items.length) r.items.slice(0,5).forEach(([n,v],i)=>L.push(`${i+1}. ${n} — ${v.qty} cup`)); else L.push('-');
@@ -529,16 +547,60 @@ function vStok(){
     <div class="card"><div class="row" style="margin-bottom:4px"><b class="grow">Stok ${esc(S.deviceOutlet)}</b></div>${rows}</div>
     <div style="display:flex;gap:8px;margin-bottom:6px">
       ${STK.init
-        ? `<button class="btn pri" style="flex:1" onclick="openAddStock()">+ Tambah stok</button>
-           <button class="btn" style="flex:1" onclick="openStockForm('adjust')">Koreksi stok 🔒</button>`
-        : `<button class="btn pri blk" onclick="openStockForm('init')">Isi stok awal 🔒</button>`}
+        ? `<button class="btn pri" style="flex:1" onclick="openAddStock()">+ Tambah stok</button>`
+        : `<button class="btn pri" style="flex:1" onclick="openStockForm('init')">Isi stok awal 🔒</button>`}
+      <button class="btn dan" style="flex:1" onclick="openExpense()">− Pengeluaran</button>
     </div>
+    ${STK.init?`<button class="btn blk" style="margin-bottom:6px" onclick="openStockForm('adjust')">Koreksi stok 🔒</button>`:''}
     <p class="small muted">Cup & bubuk berkurang otomatis setiap ada penjualan (sesuai resep di Pengaturan) dan kembali kalau transaksi dibatalkan. Susu UHT & susu kental manis dikurangi dari isian saat tutup shift.</p>
+    ${expenseTodayHtml()}
     <h3>Riwayat stok</h3>
     ${logs.length?logs.map(l=>`<div class="card" style="padding:10px 12px"><b>${STOCK_LOG_LABEL[l.type]||l.type}</b>
       <div class="txline">${fDT(l.ts)} · ${esc(l.by||'-')}${l.note?' · '+esc(l.note):''}</div>
       <div class="txline">${stockChangeText(l)}</div></div>`).join(''):'<p class="empty">Belum ada catatan stok.</p>'}`;
 }
+/* ---------- Pengeluaran tunai ---------- */
+function openExpense(){
+  if(!SESSION.employee){ pickEmployee(false); return; }
+  sheet(shead('− Pengeluaran')+`<p class="small muted" style="margin-top:0">Catat uang tunai yang diambil dari laci, misalnya untuk beli es batu. Jumlahnya mengurangi uang tunai di laporan.</p>
+    <form onsubmit="event.preventDefault();saveExpense()">
+      <label class="field"><span>Untuk apa?</span><input class="inp" id="exDesc" placeholder="cth: es batu" maxlength="60" autocomplete="off"></label>
+      <label class="field"><span>Berapa (Rp)?</span><input class="inp" id="exAmt" inputmode="numeric" placeholder="cth: 10.000" oninput="fmtRpInput(this)"></label>
+      <button class="btn dan blk" type="submit">Simpan pengeluaran</button>
+    </form>`);
+  setTimeout(()=>{ const el=$('#exDesc'); if(el) el.focus(); },150);
+}
+function fmtRpInput(el){ const v=parseInt(el.value.replace(/\D/g,''))||0; el.value=v?v.toLocaleString('id-ID'):''; }
+function saveExpense(){
+  const desc=$('#exDesc').value.replace(/\s+/g,' ').trim();
+  const amount=parseInt($('#exAmt').value.replace(/\D/g,''))||0;
+  if(desc.length<2){ toast('Isi pengeluaran untuk apa'); $('#exDesc').focus(); return; }
+  if(amount<=0){ toast('Isi jumlah rupiahnya'); $('#exAmt').focus(); return; }
+  const e={id:uid(), ts:Date.now(), outlet:S.deviceOutlet, employee:SESSION.employee, desc:desc[0].toUpperCase()+desc.slice(1), amount, voided:false};
+  EXP.push(e);
+  if(!save(K.exp,EXP)){ EXP.pop(); return; }
+  closeSheet(); render(); toast(`Pengeluaran ${e.desc} ${rp(amount)} dicatat`);
+}
+function expenseTodayHtml(){
+  const t0=sod(Date.now());
+  const list=EXP.filter(e=>e.ts>=t0).sort((a,b)=>b.ts-a.ts);
+  const total=list.filter(e=>!e.voided).reduce((s,e)=>s+e.amount,0);
+  return `<h3>Pengeluaran hari ini ${list.length?`<span class="muted small" style="font-weight:400">· total ${rp(total)}</span>`:''}</h3>
+    ${list.length? list.map(e=>`<div class="card" style="padding:10px 12px;${e.voided?'opacity:.55':''}"><div class="row">
+        <div class="grow"><b>${esc(e.desc)}</b> ${e.voided?'<span class="pill void">Dihapus</span>':''}<div class="txline">${fTime(e.ts)} · ${esc(e.employee)}</div></div>
+        <b>${rp(e.amount)}</b>
+        ${e.voided?'':`<button class="btn sm dan" onclick="voidExpense('${e.id}')">Hapus 🔒</button>`}
+      </div></div>`).join('') : '<p class="muted small">Belum ada pengeluaran hari ini.</p>'}`;
+}
+function voidExpense(id){
+  withPin(()=>{
+    const e=EXP.find(x=>x.id===id); if(!e||e.voided) return;
+    sheet(shead('Hapus pengeluaran?')+`<p>${esc(e.desc)} · ${rp(e.amount)} · ${fTime(e.ts)}<br><span class="muted small">Tetap terlihat dengan tanda "Dihapus", tapi tidak dihitung di laporan.</span></p>
+      <div style="display:flex;gap:8px"><button class="btn" style="flex:1" onclick="closeSheet()">Tidak</button><button class="btn dan" style="flex:1" onclick="doVoidExpense('${id}')">Ya, hapus</button></div>`);
+  }, 'Menghapus pengeluaran memerlukan PIN owner');
+}
+function doVoidExpense(id){ const e=EXP.find(x=>x.id===id); if(!e) return; e.voided=true; e.voidTs=Date.now(); save(K.exp,EXP); closeSheet(); render(); toast('Pengeluaran dihapus'); }
+
 function stockChangeText(l){
   const e=Object.entries(l.changes||{}).filter(([,v])=>v!==0);
   if(l.type==='init'||l.type==='adjust') return e.map(([k,v])=>`${esc(stockItem(k)?.name||k)} ${v}`).join(' · ');
@@ -767,13 +829,14 @@ function exportMenu(){
   shareOrDownload(`menu-${slug(S.businessName)}-${stamp()}.json`, JSON.stringify(data,null,1), 'application/json');
 }
 function backup(){
-  const data={type:'mamamatcha-backup', exportedAt:Date.now(), settings:S, tx:TX, session:SESSION, shifts:SHIFTS, stock:STK};
+  const data={type:'mamamatcha-backup', exportedAt:Date.now(), settings:S, tx:TX, session:SESSION, shifts:SHIFTS, stock:STK, exp:EXP};
   shareOrDownload(`backup-${slug(S.businessName)}-${slug(S.deviceOutlet)}-${stamp()}.json`, JSON.stringify(data), 'application/json');
 }
 function exportCsv(){
   const q=v=>`"${String(v??'').replace(/"/g,'""')}"`;
   const rows=[['Tanggal','Jam','Outlet','Karyawan','Menu','Catatan','Qty','Harga','Subtotal','Metode','Total Transaksi','Status','ID']];
   TX.forEach(t=>t.items.forEach(i=>rows.push([fDate(t.ts),fTime(t.ts),t.outlet,t.employee,i.name,i.note,i.qty,i.price,i.qty*i.price,t.method,t.total,t.voided?'Dibatalkan':'OK',t.id])));
+  EXP.forEach(e=>rows.push([fDate(e.ts),fTime(e.ts),e.outlet,e.employee,'PENGELUARAN: '+e.desc,'',1,-e.amount,-e.amount,'Tunai',-e.amount,e.voided?'Dihapus':'OK',e.id]));
   shareOrDownload(`penjualan-${slug(S.deviceOutlet)}-${stamp()}.csv`, '\ufeff'+rows.map(r=>r.map(q).join(',')).join('\n'), 'text/csv');
 }
 let fileMode='';
@@ -793,15 +856,15 @@ $('#fileIn').addEventListener('change', e=>{
       if(d.type!=='mamamatcha-backup'||!d.settings){ toast('Ini bukan file backup'); return; }
       sheet(shead('Pulihkan backup?')+`<div class="notice bad">Semua data di HP ini akan <b>diganti</b> dengan isi backup (${(d.tx||[]).length} transaksi, dibuat ${fDT(d.exportedAt)}).</div>
         <button class="btn dan blk" id="okRes">Ya, pulihkan</button>`);
-      $('#okRes').onclick=()=>{ S=d.settings; TX=d.tx||[]; SESSION=d.session||{employee:'',shiftStart:Date.now()}; SHIFTS=d.shifts||[]; STK=d.stock||emptyStock(); CART=[]; saveAll(); closeSheet(); render(); toast('Data dipulihkan'); };
+      $('#okRes').onclick=()=>{ S=d.settings; TX=d.tx||[]; SESSION=d.session||{employee:'',shiftStart:Date.now()}; SHIFTS=d.shifts||[]; STK=d.stock||emptyStock(); EXP=d.exp||[]; CART=[]; saveAll(); closeSheet(); render(); toast('Data dipulihkan'); };
     }
   };
   rd.readAsText(file);
 });
 function resetTx(){
-  sheet(shead('Hapus semua transaksi?')+`<div class="notice bad">Semua ${TX.length} transaksi & riwayat shift di HP ini akan dihapus permanen. Sebaiknya <b>Backup</b> dulu.</div>
+  sheet(shead('Hapus semua transaksi?')+`<div class="notice bad">Semua ${TX.length} transaksi, pengeluaran & riwayat shift di HP ini akan dihapus permanen. Sebaiknya <b>Backup</b> dulu.</div>
     <p class="small">Ketik <b>HAPUS</b> untuk konfirmasi:</p><input class="inp" id="cf" style="margin-bottom:10px">
-    <button class="btn dan blk" onclick="if($('#cf').value.trim().toUpperCase()==='HAPUS'){TX=[];SHIFTS=[];saveAll();closeSheet();render();toast('Transaksi dihapus')}else toast('Ketik HAPUS dulu')">Hapus permanen</button>`);
+    <button class="btn dan blk" onclick="if($('#cf').value.trim().toUpperCase()==='HAPUS'){TX=[];SHIFTS=[];EXP=[];saveAll();closeSheet();render();toast('Transaksi dihapus')}else toast('Ketik HAPUS dulu')">Hapus permanen</button>`);
 }
 
 /* ================= START ================= */
