@@ -59,14 +59,14 @@ if(S.menu.some(m=>m.img)){ S.menu.forEach(m=>delete m.img); save(K.settings,S); 
 // auto:true  -> berkurang otomatis setiap penjualan (lewat resep)
 // auto:false -> ditanya "habis berapa" saat tutup shift
 const STOCK_ITEMS = [
-  {id:'cup',        name:'Cup',               unit:'pcs',     auto:true,  low:50},
-  {id:'matcha',     name:'Bubuk matcha',      unit:'pcs',     auto:true,  low:10},
-  {id:'strawberry', name:'Bubuk strawberry',  unit:'pcs',     auto:true,  low:10},
-  {id:'taro',       name:'Bubuk taro',        unit:'pcs',     auto:true,  low:10},
-  {id:'chocolate',  name:'Bubuk chocolate',   unit:'pcs',     auto:true,  low:10},
-  {id:'redvelvet',  name:'Bubuk red velvet',  unit:'pcs',     auto:true,  low:10},
-  {id:'uht',        name:'Susu UHT',          unit:'bungkus', auto:false, low:5},
-  {id:'skm',        name:'Susu kental manis', unit:'kaleng',  auto:false, low:3}
+  {id:'cup',        name:'Cup',               unit:'pcs',     auto:true,  low:20},
+  {id:'matcha',     name:'Bubuk matcha',      unit:'pcs',     auto:true,  low:5},
+  {id:'strawberry', name:'Bubuk strawberry',  unit:'pcs',     auto:true,  low:3},
+  {id:'taro',       name:'Bubuk taro',        unit:'pcs',     auto:true,  low:3},
+  {id:'chocolate',  name:'Bubuk chocolate',   unit:'pcs',     auto:true,  low:3},
+  {id:'redvelvet',  name:'Bubuk red velvet',  unit:'pcs',     auto:true,  low:3},
+  {id:'uht',        name:'Susu UHT',          unit:'bungkus', auto:false, low:2},
+  {id:'skm',        name:'Susu kental manis', unit:'kaleng',  auto:false, low:2}
 ];
 const POWDERS = ['matcha','strawberry','taro','chocolate','redvelvet'];
 const POWDER_SHORT = {matcha:'Matcha', strawberry:'Straw', taro:'Taro', chocolate:'Choco', redvelvet:'R.Velvet'};
@@ -83,6 +83,9 @@ let STK = load(K.stock, null) || emptyStock();
 const stockItem = id => STOCK_ITEMS.find(x=>x.id===id);
 const stockLow  = id => STK.low[id] ?? stockItem(id).low;
 const stockQty  = id => STK.qty[id] || 0;
+// Naikkan LOW_REV setiap kali batas menipis bawaan diubah: batas yang tersimpan di HP direset ke bawaan baru
+const LOW_REV = 2;
+if((STK.lowRev||1) < LOW_REV){ STK.low={}; STK.lowRev=LOW_REV; save(K.stock,STK); }
 function saveStock(){ if(STK.log.length>300) STK.log=STK.log.slice(-300); return save(K.stock,STK); }
 const defaultRecipe = name => ({...(DEFAULT_RECIPES[String(name).trim().toLowerCase()]||{})});
 function ensureRecipes(){
