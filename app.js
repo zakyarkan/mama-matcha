@@ -24,7 +24,6 @@ function defaultSettings(){
   return {
     version:1, businessName:'Mamamatcha', pin:'2903', ownerWa:DEFAULT_OWNER_WA,
     outlets:['Outlet 1'], deviceOutlet:'Outlet 1',
-    employees:['Karyawan 1','Karyawan 2'],
     menu: DEFAULT_MENU.map(([name,price],i)=>({id:'m'+(i+1), name, price, active:true})),
     menuUpdatedAt: Date.now(), menuRev: MENU_REV,
     notes:['Less sugar','Less ice','No ice']
@@ -104,17 +103,27 @@ function lockOwner(){ ownerUnlockedUntil=0; toast('Mode owner dikunci'); render(
 function renderHeader(){
   $('#brand').textContent = S.businessName || 'Kasir';
   document.title = 'Kasir ' + (S.businessName||'');
-  $('#empName').textContent = SESSION.employee || 'Pilih karyawan';
+  $('#empName').textContent = SESSION.employee || 'Isi nama';
   $('#outName').textContent = S.deviceOutlet || '-';
   const t0=sod(Date.now());
   $('#cupCount').textContent = TX.filter(t=>!t.voided && t.ts>=t0).reduce((a,t)=>a+t.cups,0);
 }
 
 function pickEmployee(closable){
-  const list = S.employees.map((e,i)=>`<button class="list-btn" onclick="setEmployee(${i})">${esc(e)} ${SESSION.employee===e?'<span class="pill">aktif</span>':''}</button>`).join('');
-  sheet(shead('Siapa yang jaga?', closable)+`<p class="muted small" style="margin-top:0">Pilih namamu. Setiap transaksi akan tercatat atas nama ini.</p>${list||'<p class="empty">Belum ada karyawan. Tambahkan di Pengaturan.</p>'}`, {locked:!closable});
+  sheet(shead('Siapa yang jaga?', closable)+`<p class="muted small" style="margin-top:0">Ketik namamu. Setiap transaksi akan tercatat atas nama ini.</p>
+    <form onsubmit="event.preventDefault();setEmployee()">
+      <input class="inp" id="empInput" placeholder="Nama karyawan" autocomplete="off" autocapitalize="words" maxlength="30" value="${closable?esc(SESSION.employee):''}" style="margin-bottom:10px">
+      <button class="btn pri blk" type="submit">Mulai jaga</button>
+    </form>`, {locked:!closable});
+  setTimeout(()=>{ const el=$('#empInput'); if(el){ el.focus(); el.select(); } },150);
 }
-function setEmployee(i){ const n=S.employees[i]; SESSION.employee=n; save(K.session,SESSION); closeSheet(); render(); toast('Halo, '+n+' 👋'); }
+// Rapikan nama supaya "andi", "ANDI " dan "Andi" tercatat sebagai orang yang sama di laporan
+function cleanName(n){ return String(n||'').replace(/\s+/g,' ').trim().toLowerCase().replace(/(^|\s)\S/g, c=>c.toUpperCase()); }
+function setEmployee(){
+  const n=cleanName($('#empInput').value);
+  if(n.length<2){ toast('Ketik nama karyawan dulu'); $('#empInput').focus(); return; }
+  SESSION.employee=n; save(K.session,SESSION); closeSheet(); render(); toast('Halo, '+n+' 👋');
+}
 
 /* ================= ROUTER ================= */
 let VIEW='kasir';
@@ -431,11 +440,6 @@ function vAtur(){
       <input class="inp" id="notesIn" value="${esc(S.notes.join(', '))}">
     </div>
 
-    <div class="card"><b>Karyawan</b>
-      <p class="small muted">Satu nama per baris.</p>
-      <textarea class="inp" id="empIn" rows="4">${esc(S.employees.join('\n'))}</textarea>
-    </div>
-
     <div class="card"><b>Outlet</b>
       <label class="field" style="margin-top:8px"><span>Daftar outlet (satu per baris)</span><textarea class="inp" id="outIn" rows="3">${esc(S.outlets.join('\n'))}</textarea></label>
       <label class="field"><span>HP ini dipakai di outlet</span><select class="inp" id="devOut">${S.outlets.map(o=>`<option ${o===S.deviceOutlet?'selected':''}>${esc(o)}</option>`).join('')}</select></label>
@@ -501,17 +505,14 @@ function saveMenu(){
 function saveGeneral(){
   const pin=$('#pinIn').value.replace(/\D/g,'');
   if(pin.length<4||pin.length>6){ toast('PIN harus 4–6 angka'); return; }
-  const emps=$('#empIn').value.split('\n').map(s=>s.trim()).filter(Boolean);
   const outs=$('#outIn').value.split('\n').map(s=>s.trim()).filter(Boolean);
-  if(!emps.length){ toast('Minimal 1 karyawan'); return; }
   if(!outs.length){ toast('Minimal 1 outlet'); return; }
-  S.employees=[...new Set(emps)]; S.outlets=[...new Set(outs)];
+  S.outlets=[...new Set(outs)];
   const dv=$('#devOut').value; S.deviceOutlet = S.outlets.includes(dv)? dv : S.outlets[0];
   S.notes=$('#notesIn').value.split(',').map(s=>s.trim()).filter(Boolean);
   S.businessName=$('#bizIn').value.trim()||'Mamamatcha';
   S.ownerWa=$('#waIn').value.trim();
   S.pin=pin;
-  if(SESSION.employee && !S.employees.includes(SESSION.employee)){ SESSION.employee=''; save(K.session,SESSION); }
   save(K.settings,S); toast('Pengaturan disimpan'); render();
 }
 
