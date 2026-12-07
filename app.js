@@ -1,6 +1,6 @@
 /* Kasir Mamamatcha — logika aplikasi */
 /* ================= DATA ================= */
-const K = {settings:'mm_settings', tx:'mm_tx', session:'mm_session', shifts:'mm_shifts'};
+const K = {settings:'mm_settings', tx:'mm_tx', session:'mm_session', shifts:'mm_shifts', stock:'mm_stock'};
 const DEFAULT_MENU = [
   ['Matcha OG',13000],['Strawberry Cream Matcha',16000],['Matcha Cookies',16000],['Choco Matcha',16000],
   ['Matcha Cloud',15000],['Honey Matcha',15000],['Coconut Matcha',15000],['Milk Tea',16000],
@@ -55,7 +55,60 @@ function applyMenuUpdates(){
 }
 if(S.menu.some(m=>m.img)){ S.menu.forEach(m=>delete m.img); save(K.settings,S); }
 
-function saveAll(){ save(K.settings,S); save(K.tx,TX); save(K.session,SESSION); save(K.shifts,SHIFTS); }
+/* ================= STOK BAHAN (data) ================= */
+// auto:true  -> berkurang otomatis setiap penjualan (lewat resep)
+// auto:false -> ditanya "habis berapa" saat tutup shift
+const STOCK_ITEMS = [
+  {id:'cup',        name:'Cup',               unit:'pcs',     auto:true,  low:50},
+  {id:'matcha',     name:'Bubuk matcha',      unit:'pcs',     auto:true,  low:10},
+  {id:'strawberry', name:'Bubuk strawberry',  unit:'pcs',     auto:true,  low:10},
+  {id:'taro',       name:'Bubuk taro',        unit:'pcs',     auto:true,  low:10},
+  {id:'chocolate',  name:'Bubuk chocolate',   unit:'pcs',     auto:true,  low:10},
+  {id:'redvelvet',  name:'Bubuk red velvet',  unit:'pcs',     auto:true,  low:10},
+  {id:'uht',        name:'Susu UHT',          unit:'bungkus', auto:false, low:5},
+  {id:'skm',        name:'Susu kental manis', unit:'kaleng',  auto:false, low:3}
+];
+const POWDERS = ['matcha','strawberry','taro','chocolate','redvelvet'];
+const POWDER_SHORT = {matcha:'Matcha', strawberry:'Straw', taro:'Taro', chocolate:'Choco', redvelvet:'R.Velvet'};
+// Resep bawaan: bubuk (pcs) per 1 minuman. Cup selalu 1 per minuman.
+const DEFAULT_RECIPES = {
+  'matcha og':{matcha:1}, 'strawberry cream matcha':{matcha:1,strawberry:1}, 'matcha cookies':{matcha:1},
+  'choco matcha':{matcha:1,chocolate:1}, 'matcha cloud':{matcha:1}, 'honey matcha':{matcha:1},
+  'coconut matcha':{matcha:1}, 'milk tea':{}, 'red velvet cloud':{matcha:1,redvelvet:1},
+  'taro punch matcha':{matcha:1,taro:1}, 'pistachio matcha':{matcha:1}, 'pure matcha':{matcha:1},
+  'chocolate':{chocolate:1}, 'strawberry':{strawberry:1}, 'taro':{taro:1}, 'red velvet':{redvelvet:1}
+};
+const emptyStock = () => ({init:false, qty:{}, low:{}, log:[]});
+let STK = load(K.stock, null) || emptyStock();
+const stockItem = id => STOCK_ITEMS.find(x=>x.id===id);
+const stockLow  = id => STK.low[id] ?? stockItem(id).low;
+const stockQty  = id => STK.qty[id] || 0;
+function saveStock(){ if(STK.log.length>300) STK.log=STK.log.slice(-300); return save(K.stock,STK); }
+const defaultRecipe = name => ({...(DEFAULT_RECIPES[String(name).trim().toLowerCase()]||{})});
+function ensureRecipes(){
+  let ch=false;
+  S.menu.forEach(m=>{ if(!m.recipe){ m.recipe=defaultRecipe(m.name); ch=true; } });
+  if(ch) save(K.settings,S);
+}
+ensureRecipes();
+// Bahan yang terpakai untuk daftar item pesanan
+function useOf(items){
+  const u={};
+  items.forEach(i=>{
+    const m=S.menu.find(x=>x.id===i.id), r=(m&&m.recipe)||{};
+    u.cup=(u.cup||0)+i.qty;
+    Object.entries(r).forEach(([k,v])=>{ if(v>0) u[k]=(u[k]||0)+v*i.qty; });
+  });
+  return u;
+}
+function applyUse(u, sign){ Object.entries(u).forEach(([k,v])=>{ STK.qty[k]=stockQty(k)+sign*v; }); }
+function sumUse(list){
+  const u={};
+  list.forEach(t=>Object.entries(t.use||{cup:t.cups}).forEach(([k,v])=>{ u[k]=(u[k]||0)+v; }));
+  return u;
+}
+
+function saveAll(){ save(K.settings,S); save(K.tx,TX); save(K.session,SESSION); save(K.shifts,SHIFTS); save(K.stock,STK); }
 
 /* ================= HELPERS ================= */
 const $ = s => document.querySelector(s);
@@ -123,6 +176,7 @@ function setEmployee(){
   const n=cleanName($('#empInput').value);
   if(n.length<2){ toast('Ketik nama karyawan dulu'); $('#empInput').focus(); return; }
   SESSION.employee=n; save(K.session,SESSION); closeSheet(); render(); toast('Halo, '+n+' 👋');
+  checkPendingSusu();
 }
 
 /* ================= ROUTER ================= */
@@ -131,7 +185,7 @@ function go(v){ VIEW=v; window.scrollTo(0,0); render(); }
 function render(){
   renderHeader();
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on', b.dataset.v===VIEW));
-  ({kasir:vKasir, riwayat:vRiwayat, laporan:vLaporan, atur:vAtur})[VIEW]();
+  ({kasir:vKasir, riwayat:vRiwayat, laporan:vLaporan, stok:vStok, atur:vAtur})[VIEW]();
   renderCartBar();
 }
 
@@ -141,12 +195,13 @@ let PAY = {method:'Tunai', paid:0};
 
 function vKasir(){
   const menu = S.menu.filter(m=>m.active);
-  $('#main').innerHTML = autoBanner() + `<div class="grid">${menu.map(m=>{
+  $('#main').innerHTML = stockBanner() + autoBanner() + `<div class="grid">${menu.map(m=>{
       const q = CART.filter(c=>c.id===m.id).reduce((a,c)=>a+c.qty,0);
       return `<button class="item has-img" onclick="addItem('${m.id}')"><div class="pic"><div class="ph">${esc((m.name||'?').trim()[0].toUpperCase())}</div>${imgTag(m.name)}</div><div class="txt"><div class="nm">${esc(m.name)}</div><div class="pr">${rp(m.price)}</div></div>${q?`<span class="q">${q}</span>`:''}</button>`;
     }).join('')}</div>` + (menu.length?'':'<p class="empty">Belum ada menu aktif.</p>');
 }
 function addItem(id){
+  if(!STK.init){ askInitStock(); return; }
   const m=S.menu.find(x=>x.id===id); if(!m) return;
   const ex=CART.find(c=>c.id===id && !c.note);
   if(ex) ex.qty++; else CART.push({key:uid(), id, name:m.name, price:m.price, qty:1, note:''});
@@ -205,14 +260,16 @@ function updChange(){
 function clearCart(){ CART=[]; PAY={method:'Tunai',paid:0}; closeSheet(); render(); }
 function checkout(){
   if(!SESSION.employee){ closeSheet(); pickEmployee(false); return; }
+  if(!STK.init){ closeSheet(); askInitStock(); return; }
   const total=cartTotal(), cups=cartQty();
   if(PAY.method==='Tunai' && PAY.paid && PAY.paid<total){ toast('Uang diterima kurang dari total'); return; }
   const paid = PAY.method==='Tunai' ? (PAY.paid||total) : total;
   const tx = { id:uid(), ts:Date.now(), outlet:S.deviceOutlet, employee:SESSION.employee,
     items:CART.map(c=>({id:c.id,name:c.name,price:c.price,qty:c.qty,note:c.note})),
-    total, cups, method:PAY.method, paid, change:paid-total, voided:false };
+    total, cups, method:PAY.method, paid, change:paid-total, voided:false, use:useOf(CART) };
   TX.push(tx);
   if(!save(K.tx,TX)){ TX.pop(); return; }
+  applyUse(tx.use,-1); saveStock();
   const ch = tx.change;
   CART=[]; PAY={method:'Tunai',paid:0};
   closeSheet(); render();
@@ -246,14 +303,15 @@ function vRiwayat(){
 function voidTx(id){
   withPin(()=>{
     const t=TX.find(x=>x.id===id); if(!t||t.voided) return;
-    sheet(shead('Batalkan transaksi?')+`<p>${rp(t.total)} · ${t.method} · ${fTime(t.ts)}<br><span class="muted small">Transaksi tetap terlihat di riwayat dengan tanda "Dibatalkan", tapi tidak dihitung di laporan.</span></p>
+    sheet(shead('Batalkan transaksi?')+`<p>${rp(t.total)} · ${t.method} · ${fTime(t.ts)}<br><span class="muted small">Transaksi tetap terlihat di riwayat dengan tanda "Dibatalkan", tapi tidak dihitung di laporan. Bahan yang terpakai dikembalikan ke stok.</span></p>
       <div style="display:flex;gap:8px"><button class="btn" style="flex:1" onclick="closeSheet()">Tidak</button><button class="btn dan" style="flex:1" onclick="doVoid('${id}')">Ya, batalkan</button></div>`);
   }, 'Membatalkan transaksi memerlukan PIN owner');
 }
 function doVoid(id){
   const t=TX.find(x=>x.id===id); if(!t) return;
   t.voided=true; t.voidTs=Date.now();
-  save(K.tx,TX); closeSheet(); render(); toast('Transaksi dibatalkan');
+  save(K.tx,TX);
+  if(t.use){ applyUse(t.use,+1); saveStock(); } closeSheet(); render(); toast('Transaksi dibatalkan');
 }
 
 /* ================= LAPORAN ================= */
@@ -280,6 +338,7 @@ function summarize(a,b){
   });
   r.items = Object.entries(r.byItem).sort((x,y)=>y[1].qty-x[1].qty);
   r.emps = Object.entries(r.byEmp).sort((x,y)=>y[1].sum-x[1].sum);
+  r.list = list;
   return r;
 }
 function vLaporan(){
@@ -287,7 +346,7 @@ function vLaporan(){
   const [a,b]=rangeOf(REP.mode); const r=summarize(a,b);
   const maxQ = r.items.length? r.items[0][1].qty : 1;
   $('#main').innerHTML = autoBanner() + `
-    <button class="btn wa blk" style="margin-bottom:14px" onclick="openCloseShift()">📤 Tutup Shift & Kirim ke WA</button>
+    <button class="btn wa blk" style="margin-bottom:14px" onclick="SHIFT_SUSU=null;openCloseShift()">📤 Tutup Shift & Kirim ke WA</button>
     <div class="seg">${modes.map(([k,l])=>`<button class="${REP.mode===k?'on':''}" onclick="REP.mode='${k}';vLaporan()">${l}</button>`).join('')}</div>
     ${REP.mode==='custom'?`<div class="row" style="margin-bottom:12px"><input type="date" class="inp" value="${REP.from}" onchange="REP.from=this.value;vLaporan()"><span>–</span><input type="date" class="inp" value="${REP.to}" onchange="REP.to=this.value;vLaporan()"></div>`:''}
     <p class="small muted" style="margin:-4px 0 10px">${fDT(a)} – ${fDT(Math.min(b,Date.now()))} · ${esc(S.deviceOutlet)}</p>
@@ -305,10 +364,19 @@ function vLaporan(){
     <div class="card"><b>Per karyawan</b>
       ${r.emps.length? r.emps.map(([n,v])=>`<div class="kv"><span>${esc(n)} <span class="muted small">(${v.n} trx · ${v.cups} cup)</span></span><b>${rp(v.sum)}</b></div>`).join('') : '<p class="muted small">Belum ada penjualan.</p>'}
     </div>
+    ${usageCard(r.list,a,b)}
     ${r.voided?`<p class="small muted">${r.voided} transaksi dibatalkan (tidak dihitung).</p>`:''}`;
 }
+function usageCard(list,a,b){
+  if(!STK.init && !list.some(t=>t.use)) return '';
+  const u=sumUse(list);
+  STK.log.filter(l=>l.type==='usage' && l.ts>=a && l.ts<b).forEach(l=>Object.entries(l.changes).forEach(([k,v])=>{ u[k]=(u[k]||0)-v; }));
+  const rows=STOCK_ITEMS.filter(x=>u[x.id]).map(x=>`<div class="kv"><span>${esc(x.name)}</span><b>${u[x.id]} <span class="muted small">${x.unit}</span></b></div>`).join('');
+  return `<div class="card"><b>Bahan terpakai</b>${rows||'<p class="muted small">Belum ada pemakaian.</p>'}
+    <p class="small muted" style="margin:6px 0 0">Susu dihitung dari isian saat tutup shift.</p></div>`;
+}
 
-function shiftText(start=SESSION.shiftStart||sod(Date.now()), end=Date.now(), auto=false){
+function shiftText(start=SESSION.shiftStart||sod(Date.now()), end=Date.now(), auto=false, susu=null){
   const r=summarize(start,end+1);
   const L=[];
   L.push(`*Tutup Shift — ${S.businessName}*${auto?' (otomatis, ganti hari)':''}`);
@@ -327,12 +395,27 @@ function shiftText(start=SESSION.shiftStart||sod(Date.now()), end=Date.now(), au
   if(r.emps.length>1){ L.push(''); L.push('*Per karyawan*'); r.emps.forEach(([n,v])=>L.push(`• ${n}: ${rp(v.sum)} (${v.cups} cup)`)); }
   if(r.voided) L.push('');
   if(r.voided) L.push(`Transaksi dibatalkan: ${r.voided}`);
+  if(STK.init){
+    const u=sumUse(r.list);
+    L.push(''); L.push('*Bahan terpakai*');
+    STOCK_ITEMS.filter(x=>x.auto && u[x.id]).forEach(x=>L.push(`• ${x.name}: ${u[x.id]} ${x.unit}`));
+    if(susu) STOCK_ITEMS.filter(x=>!x.auto).forEach(x=>L.push(`• ${x.name}: ${susu[x.id]||0} ${x.unit}`));
+    // sisa stok dihitung sebelum pemakaian susu dicatat, jadi dikurangi manual di sini
+    L.push(''); L.push('*Sisa stok*');
+    STOCK_ITEMS.forEach(x=>{ const q=stockQty(x.id)-((susu&&susu[x.id])||0); L.push(`• ${x.name}: ${q} ${x.unit}${q<=stockLow(x.id)?' ⚠️':''}`); });
+  }
   return {text:L.join('\n'), r, start, end};
 }
 function ownerWa(){ return (S.ownerWa||'').trim() || DEFAULT_OWNER_WA; }
 function waNumber(n){ n=String(n||'').replace(/\D/g,''); if(n.startsWith('0')) n='62'+n.slice(1); return n; }
+let SHIFT_SUSU=null;
 function openCloseShift(){
-  const {text} = shiftText();
+  if(STK.init && !SHIFT_SUSU){
+    askSusu({title:'Tutup Shift', desc:'Sebelum kirim laporan, isi berapa susu yang habis di shift ini.', btn:'Lanjut',
+      onOk:v=>{ SHIFT_SUSU=v; openCloseShift(); }});
+    return;
+  }
+  const {text} = shiftText(undefined,undefined,false,SHIFT_SUSU);
   sheet(shead('Tutup Shift')+`
     <p class="small muted" style="margin-top:0">Ringkasan sejak shift dimulai. Kirim ke WA owner, lalu tekan <b>Selesai</b> untuk memulai shift baru. Kalau lupa, shift otomatis ditutup saat ganti hari (jam 00.00).</p>
     <pre style="white-space:pre-wrap;background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px;font:13.5px/1.5 system-ui,sans-serif;margin:0 0 12px">${esc(text)}</pre>
@@ -341,17 +424,21 @@ function openCloseShift(){
     <div style="display:flex;gap:8px;margin-top:8px">
       <button class="btn" style="flex:1" onclick="copyShift()">Salin teks</button>
       <button class="btn pri" style="flex:1" onclick="finishShift()">Selesai & mulai shift baru</button>
-    </div>`);
+    </div>
+    ${SHIFT_SUSU?'<button class="btn sm" style="margin-top:10px" onclick="SHIFT_SUSU=null;openCloseShift()">Ubah jumlah susu</button>':''}`);
 }
-function sendWa(){ const {text}=shiftText(); const n=waNumber(ownerWa()); window.open(`https://wa.me/${n}?text=${encodeURIComponent(text)}`,'_blank'); }
+function sendWa(){ const {text}=shiftText(undefined,undefined,false,SHIFT_SUSU); const n=waNumber(ownerWa()); window.open(`https://wa.me/${n}?text=${encodeURIComponent(text)}`,'_blank'); }
 function copyShift(){
-  const {text}=shiftText();
+  const {text}=shiftText(undefined,undefined,false,SHIFT_SUSU);
   const fallback=()=>{ const ta=document.createElement('textarea'); ta.value=text; document.body.appendChild(ta); ta.select(); try{document.execCommand('copy'); toast('Teks disalin');}catch(e){toast('Gagal menyalin');} ta.remove(); };
   if(navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(()=>toast('Teks disalin'), fallback); else fallback();
 }
 function finishShift(){
-  const {text,r,start,end}=shiftText();
-  SHIFTS.push({id:uid(), start, end, outlet:S.deviceOutlet, employee:SESSION.employee, omzet:r.omzet, cups:r.cups, count:r.count, text});
+  if(STK.init && !SHIFT_SUSU){ openCloseShift(); return; }
+  const {text,r,start,end}=shiftText(undefined,undefined,false,SHIFT_SUSU);
+  if(SHIFT_SUSU) recordSusu(SHIFT_SUSU, end, SESSION.employee);
+  SHIFTS.push({id:uid(), start, end, outlet:S.deviceOutlet, employee:SESSION.employee, omzet:r.omzet, cups:r.cups, count:r.count, text, susu:SHIFT_SUSU||undefined});
+  SHIFT_SUSU=null;
   SESSION.shiftStart=end+1; SESSION.employee='';
   save(K.shifts,SHIFTS); save(K.session,SESSION);
   closeSheet(); go('kasir'); pickEmployee(false);
@@ -367,8 +454,9 @@ function autoCloseShift(){
     const start=SESSION.shiftStart, end=sod(start)+DAY-1;
     const {text,r}=shiftText(start,end,true);
     if(r.count||r.voided){
+      // kalau stok aktif, ringkasan dibuat setelah karyawan berikutnya mengisi pemakaian susu
       SHIFTS.push({id:uid(), start, end, outlet:S.deviceOutlet, employee:r.emps.map(e=>e[0]).join(', '),
-        omzet:r.omzet, cups:r.cups, count:r.count, text, auto:true, sent:false});
+        omzet:r.omzet, cups:r.cups, count:r.count, text: STK.init?'':text, auto:true, sent:false, needsSusu:STK.init});
     }
     SESSION.shiftStart=end+1;
   }
@@ -384,7 +472,7 @@ function checkNewDay(){
   if(!busy) pickEmployee(false);
   toast('Hari berganti — shift sebelumnya ditutup otomatis', 3500);
 }
-const pendingAuto = () => SHIFTS.filter(x=>x.auto && !x.sent).slice(-3);
+const pendingAuto = () => SHIFTS.filter(x=>x.auto && !x.sent && !x.needsSusu).slice(-3);
 function autoBanner(){
   return pendingAuto().map(x=>`<div class="notice warn">
       Shift <b>${fDate(x.start)}</b> ditutup otomatis karena ganti hari · ${rp(x.omzet)} · ${x.cups} cup. Ringkasannya belum dikirim ke owner.
@@ -398,7 +486,133 @@ function sendAutoShift(id){
   window.open(`https://wa.me/${waNumber(ownerWa())}?text=${encodeURIComponent(x.text)}`,'_blank');
   x.sent=true; save(K.shifts,SHIFTS); render();
 }
+// Tanya pemakaian susu untuk shift yang ditutup otomatis (ditanyakan ke karyawan berikutnya)
+function checkPendingSusu(){
+  const x=SHIFTS.find(s=>s.auto && s.needsSusu); if(!x) return false;
+  askSusu({title:`Susu shift ${fDate(x.start)}`, locked:true, btn:'Simpan',
+    desc:`Shift tanggal <b>${fDate(x.start)}</b> (${esc(x.employee||'-')}) ditutup otomatis karena ganti hari. Berapa susu yang habis di shift itu?`,
+    onOk:v=>{
+      x.text=shiftText(x.start,x.end,true,v).text;
+      recordSusu(v, x.end, x.employee);
+      x.susu=v; x.needsSusu=false; save(K.shifts,SHIFTS);
+      closeSheet(); render(); checkPendingSusu();
+    }});
+  return true;
+}
 function dismissAutoShift(id){ const x=SHIFTS.find(s=>s.id===id); if(!x) return; x.sent=true; save(K.shifts,SHIFTS); render(); }
+
+/* ================= STOK (tampilan) ================= */
+const STOCK_LOG_LABEL = {init:'Stok awal', adjust:'Koreksi stok', in:'Stok masuk', usage:'Pemakaian susu'};
+function stockBanner(){
+  if(!STK.init) return `<div class="notice bad">Stok awal belum diisi. Penjualan bisa dimulai setelah owner mengisi stok awal.
+    <div style="margin-top:8px"><button class="btn sm pri" onclick="openStockForm('init')">Isi stok awal 🔒</button></div></div>`;
+  const low=STOCK_ITEMS.filter(x=>stockQty(x.id)<=stockLow(x.id));
+  if(!low.length) return '';
+  return `<div class="notice warn" onclick="go('stok')" style="cursor:pointer">Stok menipis: ${low.map(x=>`<b>${esc(x.name)}</b> ${stockQty(x.id)}`).join(', ')} · <u>lihat stok</u></div>`;
+}
+function askInitStock(){
+  sheet(shead('Stok awal belum diisi')+`<p>Sebelum mulai berjualan, isi dulu jumlah stok awal semua bahan. Bagian ini memerlukan PIN owner.</p>
+    <button class="btn pri blk" onclick="openStockForm('init')">Isi stok awal 🔒</button>`);
+}
+function vStok(){
+  const rows=STOCK_ITEMS.map(x=>{
+    const q=stockQty(x.id), lo=stockLow(x.id);
+    const st=!STK.init?'':q<=0?'<span class="pill void">Habis</span>':q<=lo?'<span class="pill warnp">Menipis</span>':'';
+    return `<div class="kv"><span>${esc(x.name)}${x.auto?'':'<div class="small muted">dicatat saat tutup shift</div>'}</span>
+      <span style="text-align:right;white-space:nowrap">${st} <b style="font-size:16px">${STK.init?q:'–'}</b> <span class="muted small">${x.unit}</span></span></div>`;
+  }).join('');
+  const logs=[...STK.log].sort((a,b)=>b.ts-a.ts).slice(0,30);
+  $('#main').innerHTML = (STK.init?'':`<div class="notice bad">Stok awal belum diisi. Isi semua bahan dulu sebelum mulai berjualan.</div>`) + `
+    <div class="card"><div class="row" style="margin-bottom:4px"><b class="grow">Stok ${esc(S.deviceOutlet)}</b></div>${rows}</div>
+    <div style="display:flex;gap:8px;margin-bottom:6px">
+      ${STK.init
+        ? `<button class="btn pri" style="flex:1" onclick="openAddStock()">+ Tambah stok</button>
+           <button class="btn" style="flex:1" onclick="openStockForm('adjust')">Koreksi stok 🔒</button>`
+        : `<button class="btn pri blk" onclick="openStockForm('init')">Isi stok awal 🔒</button>`}
+    </div>
+    <p class="small muted">Cup & bubuk berkurang otomatis setiap ada penjualan (sesuai resep di Pengaturan) dan kembali kalau transaksi dibatalkan. Susu UHT & susu kental manis dikurangi dari isian saat tutup shift.</p>
+    <h3>Riwayat stok</h3>
+    ${logs.length?logs.map(l=>`<div class="card" style="padding:10px 12px"><b>${STOCK_LOG_LABEL[l.type]||l.type}</b>
+      <div class="txline">${fDT(l.ts)} · ${esc(l.by||'-')}${l.note?' · '+esc(l.note):''}</div>
+      <div class="txline">${stockChangeText(l)}</div></div>`).join(''):'<p class="empty">Belum ada catatan stok.</p>'}`;
+}
+function stockChangeText(l){
+  const e=Object.entries(l.changes||{}).filter(([,v])=>v!==0);
+  if(l.type==='init'||l.type==='adjust') return e.map(([k,v])=>`${esc(stockItem(k)?.name||k)} ${v}`).join(' · ');
+  return e.map(([k,v])=>`${esc(stockItem(k)?.name||k)} ${v>0?'+':''}${v} ${stockItem(k)?.unit||''}`).join(' · ');
+}
+// Stok awal & koreksi (PIN owner): isi jumlah sebenarnya + batas menipis
+function openStockForm(mode){
+  withPin(()=>{
+    const init=mode==='init';
+    sheet(shead(init?'Isi stok awal':'Koreksi stok')+`
+      <p class="small muted" style="margin-top:0">${init?'Isi jumlah stok yang ada sekarang untuk <b>semua</b> bahan (isi 0 kalau memang kosong).':'Isi jumlah sebenarnya setelah dihitung ulang. Stok akan diganti ke angka ini.'}
+      "Batas" = peringatan stok menipis muncul kalau jumlahnya ≤ angka ini.</p>
+      <div class="sgrid shead2"><span></span><span>Jumlah</span><span>Batas</span></div>
+      ${STOCK_ITEMS.map(x=>`<div class="sgrid"><span>${esc(x.name)} <span class="muted small">(${x.unit})</span></span>
+        <input class="inp" inputmode="numeric" data-q="${x.id}" value="${init?'':stockQty(x.id)}" placeholder="?">
+        <input class="inp" inputmode="numeric" data-l="${x.id}" value="${stockLow(x.id)}"></div>`).join('')}
+      ${init?'':'<label class="field" style="margin-top:10px"><span>Alasan (opsional)</span><input class="inp" id="stNote" placeholder="cth: hitung ulang akhir bulan"></label>'}
+      <button class="btn pri blk" style="margin-top:12px" onclick="saveStockForm('${mode}')">Simpan</button>`);
+  }, mode==='init'?'Mengisi stok awal memerlukan PIN owner':'Koreksi stok memerlukan PIN owner');
+}
+function saveStockForm(mode){
+  const qty={}, low={};
+  for(const x of STOCK_ITEMS){
+    const raw=$(`[data-q="${x.id}"]`).value.trim();
+    if(raw===''){ toast(`Jumlah ${x.name} belum diisi`); $(`[data-q="${x.id}"]`).focus(); return; }
+    qty[x.id]=parseInt(raw.replace(/[^\d-]/g,''))||0;
+    low[x.id]=parseInt($(`[data-l="${x.id}"]`).value.replace(/\D/g,''))||0;
+  }
+  STK.qty=qty; STK.low=low; STK.init=true;
+  STK.log.push({ts:Date.now(), type:mode, by:SESSION.employee||'Owner', changes:{...qty}, note:($('#stNote')||{}).value?.trim()||''});
+  saveStock(); closeSheet(); render(); toast(mode==='init'?'Stok awal disimpan, siap berjualan':'Stok dikoreksi');
+}
+// Tambah stok (tanpa PIN): isi hanya bahan yang datang
+function openAddStock(){
+  if(!STK.init){ askInitStock(); return; }
+  sheet(shead('+ Tambah stok')+`<p class="small muted" style="margin-top:0">Isi jumlah bahan yang <b>datang/ditambahkan</b> saja. Kosongkan yang tidak ditambah.</p>
+    ${STOCK_ITEMS.map(x=>`<div class="sgrid s2"><span>${esc(x.name)} <span class="muted small">(sisa ${stockQty(x.id)} ${x.unit})</span></span>
+      <input class="inp" inputmode="numeric" data-a="${x.id}" placeholder="+0"></div>`).join('')}
+    <label class="field" style="margin-top:10px"><span>Catatan (opsional)</span><input class="inp" id="stNote" placeholder="cth: kiriman supplier"></label>
+    <button class="btn pri blk" onclick="saveAddStock()">Simpan</button>`);
+}
+function saveAddStock(){
+  const add={};
+  STOCK_ITEMS.forEach(x=>{ const v=parseInt(($(`[data-a="${x.id}"]`).value||'').replace(/\D/g,''))||0; if(v>0) add[x.id]=v; });
+  if(!Object.keys(add).length){ toast('Isi minimal satu bahan'); return; }
+  applyUse(add,+1);
+  STK.log.push({ts:Date.now(), type:'in', by:SESSION.employee||'-', changes:add, note:$('#stNote').value.trim()});
+  saveStock(); closeSheet(); render();
+  toast('Stok ditambahkan: '+Object.entries(add).map(([k,v])=>`${stockItem(k).name} +${v}`).join(', '), 3000);
+}
+// Pertanyaan pemakaian susu (dipakai saat tutup shift & setelah tutup otomatis)
+let SUSU_CB=null;
+function askSusu({title, desc, btn='Simpan', locked=false, onOk}){
+  SUSU_CB=onOk;
+  const manual=STOCK_ITEMS.filter(x=>!x.auto);
+  sheet(shead(title, !locked)+`<p class="small" style="margin-top:0">${desc}</p>
+    <form onsubmit="event.preventDefault();submitSusu()">
+    ${manual.map(x=>`<label class="field"><span>${esc(x.name)} habis berapa ${x.unit}? <span class="muted">(stok sekarang ${stockQty(x.id)})</span></span>
+      <input class="inp" inputmode="numeric" data-s="${x.id}" placeholder="isi 0 kalau tidak ada"></label>`).join('')}
+    <button class="btn pri blk" type="submit">${btn}</button></form>`, {locked});
+  setTimeout(()=>{ const el=document.querySelector('[data-s]'); if(el) el.focus(); },150);
+}
+function submitSusu(){
+  const v={};
+  for(const x of STOCK_ITEMS.filter(x=>!x.auto)){
+    const el=$(`[data-s="${x.id}"]`), raw=el.value.trim();
+    if(raw===''){ toast(`Isi jumlah ${x.name} (isi 0 kalau tidak ada)`); el.focus(); return; }
+    v[x.id]=parseInt(raw.replace(/\D/g,''))||0;
+  }
+  const cb=SUSU_CB; SUSU_CB=null; cb && cb(v);
+}
+function recordSusu(v, ts, by){
+  const ch={}; Object.entries(v).forEach(([k,n])=>{ ch[k]=-n; });
+  applyUse(v,-1);
+  STK.log.push({ts, type:'usage', by:by||'-', changes:ch});
+  saveStock();
+}
 
 /* ================= PENGATURAN ================= */
 const ownerOn = () => Date.now()<ownerUnlockedUntil;
@@ -407,7 +621,7 @@ function vAtur(){
     $('#main').innerHTML = `
       <div class="card" style="text-align:center;padding:26px 16px">
         <div style="font-size:36px">🔒</div><h2>Pengaturan Owner</h2>
-        <p class="muted small">Ubah menu & harga, karyawan, outlet, nomor WA, backup data.</p>
+        <p class="muted small">Ubah menu & harga, resep bahan, outlet, nomor WA, backup data.</p>
         <button class="btn pri blk" onclick="withPin(()=>vAtur(),'Buka pengaturan owner')">Masukkan PIN</button>
       </div>
       <div class="card"><b>Info perangkat</b>
@@ -433,6 +647,13 @@ function vAtur(){
         <button class="btn" style="flex:1" onclick="exportMenu()">📤 Kirim file menu</button>
         <button class="btn" style="flex:1" onclick="pickFile('menu')">📥 Impor file menu</button>
       </div>
+    </div>
+
+    <div class="card"><b>Resep bahan per minuman</b>
+      <p class="small muted">Jumlah bubuk (pcs) yang otomatis terpotong untuk 1 minuman. Setiap minuman juga memotong 1 cup. Susu tidak dihitung di sini karena ditanya saat tutup shift.</p>
+      <div class="rgrid rhead"><span></span>${POWDERS.map(p=>`<span>${POWDER_SHORT[p]}</span>`).join('')}</div>
+      <div id="recEd">${S.menu.map(m=>`<div class="rgrid" data-id="${m.id}"><span>${esc(m.name)}</span>${POWDERS.map(p=>`<input class="inp" inputmode="numeric" data-p="${p}" value="${(m.recipe&&m.recipe[p])||''}" placeholder="0">`).join('')}</div>`).join('')}</div>
+      <button class="btn pri blk" style="margin-top:10px" onclick="saveRecipes()">Simpan resep</button>
     </div>
 
     <div class="card"><b>Catatan cepat pesanan</b>
@@ -494,13 +715,22 @@ function saveMenu(){
     const id=r.dataset.id, name=r.querySelector('.nm').value.trim(), price=parseInt(r.querySelector('.pr').value.replace(/\D/g,''))||0;
     if(!name) continue;
     if(price<=0){ toast(`Harga "${name}" belum diisi`); return; }
-    menu.push({id, name, price, active:r.querySelector('.ac').checked});
+    const old=S.menu.find(x=>x.id===id);
+    menu.push({id, name, price, active:r.querySelector('.ac').checked, recipe: (old&&old.recipe) || defaultRecipe(name)});
   }
   if(!menu.length){ toast('Minimal 1 menu'); return; }
   const prev=S.menu; S.menu=menu; S.menuUpdatedAt=Date.now();
   if(!save(K.settings,S)){ S.menu=prev; return; }
   CART=CART.filter(c=>menu.some(m=>m.id===c.id&&m.active)).map(c=>{const m=menu.find(x=>x.id===c.id); return {...c, name:m.name, price:m.price};});
   toast('Menu disimpan'); render();
+}
+function saveRecipes(){
+  document.querySelectorAll('#recEd .rgrid').forEach(row=>{
+    const m=S.menu.find(x=>x.id===row.dataset.id); if(!m) return;
+    m.recipe={};
+    row.querySelectorAll('input').forEach(i=>{ const v=parseInt(i.value.replace(/\D/g,''))||0; if(v>0) m.recipe[i.dataset.p]=v; });
+  });
+  save(K.settings,S); toast('Resep disimpan');
 }
 function saveGeneral(){
   const pin=$('#pinIn').value.replace(/\D/g,'');
@@ -534,7 +764,7 @@ function exportMenu(){
   shareOrDownload(`menu-${slug(S.businessName)}-${stamp()}.json`, JSON.stringify(data,null,1), 'application/json');
 }
 function backup(){
-  const data={type:'mamamatcha-backup', exportedAt:Date.now(), settings:S, tx:TX, session:SESSION, shifts:SHIFTS};
+  const data={type:'mamamatcha-backup', exportedAt:Date.now(), settings:S, tx:TX, session:SESSION, shifts:SHIFTS, stock:STK};
   shareOrDownload(`backup-${slug(S.businessName)}-${slug(S.deviceOutlet)}-${stamp()}.json`, JSON.stringify(data), 'application/json');
 }
 function exportCsv(){
@@ -555,12 +785,12 @@ $('#fileIn').addEventListener('change', e=>{
       sheet(shead('Impor menu?')+`<p>${d.menu.length} menu dari file tanggal ${fDT(d.exportedAt)} akan <b>menggantikan</b> menu di HP ini. Data transaksi tidak berubah.</p>
         <div class="small muted" style="margin-bottom:12px">${d.menu.filter(m=>m.active).map(m=>esc(m.name)+' '+rp(m.price)).join(' · ')}</div>
         <button class="btn pri blk" id="okImp">Ya, impor menu</button>`);
-      $('#okImp').onclick=()=>{ S.menu=d.menu; if(Array.isArray(d.notes)) S.notes=d.notes; S.menuUpdatedAt=Date.now(); CART=[]; save(K.settings,S); closeSheet(); render(); toast('Menu diperbarui'); };
+      $('#okImp').onclick=()=>{ S.menu=d.menu; if(Array.isArray(d.notes)) S.notes=d.notes; S.menuUpdatedAt=Date.now(); CART=[]; save(K.settings,S); ensureRecipes(); closeSheet(); render(); toast('Menu diperbarui'); };
     } else if(fileMode==='restore'){
       if(d.type!=='mamamatcha-backup'||!d.settings){ toast('Ini bukan file backup'); return; }
       sheet(shead('Pulihkan backup?')+`<div class="notice bad">Semua data di HP ini akan <b>diganti</b> dengan isi backup (${(d.tx||[]).length} transaksi, dibuat ${fDT(d.exportedAt)}).</div>
         <button class="btn dan blk" id="okRes">Ya, pulihkan</button>`);
-      $('#okRes').onclick=()=>{ S=d.settings; TX=d.tx||[]; SESSION=d.session||{employee:'',shiftStart:Date.now()}; SHIFTS=d.shifts||[]; CART=[]; saveAll(); closeSheet(); render(); toast('Data dipulihkan'); };
+      $('#okRes').onclick=()=>{ S=d.settings; TX=d.tx||[]; SESSION=d.session||{employee:'',shiftStart:Date.now()}; SHIFTS=d.shifts||[]; STK=d.stock||emptyStock(); CART=[]; saveAll(); closeSheet(); render(); toast('Data dipulihkan'); };
     }
   };
   rd.readAsText(file);
@@ -576,7 +806,7 @@ autoCloseShift();
 render();
 setInterval(checkNewDay, 30000);
 document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible') checkNewDay(); });
-if(!SESSION.employee) pickEmployee(false);
+if(!SESSION.employee) pickEmployee(false); else checkPendingSusu();
 if('serviceWorker' in navigator && location.protocol.startsWith('http')){
   window.addEventListener('load', ()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
 }
