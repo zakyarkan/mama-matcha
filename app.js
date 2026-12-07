@@ -13,6 +13,8 @@ const MENU_UPDATES = {
   2: {after:'Pistachio Matcha', items:[['Pure Matcha',10000],['Chocolate',10000],['Strawberry',10000],['Taro',10000],['Red Velvet',10000]]}
 };
 const METHODS = ['Tunai','QRIS','Transfer'];
+// Nomor WA tujuan laporan untuk semua HP. Bisa ditimpa per HP lewat Pengaturan.
+const DEFAULT_OWNER_WA = '088297788683';
 
 function uid(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,7); }
 function load(k, d){ try{ const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; }catch(e){ return d; } }
@@ -20,7 +22,7 @@ function save(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)); return tru
 
 function defaultSettings(){
   return {
-    version:1, businessName:'Mamamatcha', pin:'2903', ownerWa:'',
+    version:1, businessName:'Mamamatcha', pin:'2903', ownerWa:DEFAULT_OWNER_WA,
     outlets:['Outlet 1'], deviceOutlet:'Outlet 1',
     employees:['Karyawan 1','Karyawan 2'],
     menu: DEFAULT_MENU.map(([name,price],i)=>({id:'m'+(i+1), name, price, active:true})),
@@ -318,20 +320,21 @@ function shiftText(start=SESSION.shiftStart||sod(Date.now()), end=Date.now(), au
   if(r.voided) L.push(`Transaksi dibatalkan: ${r.voided}`);
   return {text:L.join('\n'), r, start, end};
 }
+function ownerWa(){ return (S.ownerWa||'').trim() || DEFAULT_OWNER_WA; }
 function waNumber(n){ n=String(n||'').replace(/\D/g,''); if(n.startsWith('0')) n='62'+n.slice(1); return n; }
 function openCloseShift(){
   const {text} = shiftText();
   sheet(shead('Tutup Shift')+`
     <p class="small muted" style="margin-top:0">Ringkasan sejak shift dimulai. Kirim ke WA owner, lalu tekan <b>Selesai</b> untuk memulai shift baru. Kalau lupa, shift otomatis ditutup saat ganti hari (jam 00.00).</p>
     <pre style="white-space:pre-wrap;background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px;font:13.5px/1.5 system-ui,sans-serif;margin:0 0 12px">${esc(text)}</pre>
-    ${S.ownerWa?'':'<div class="notice warn">Nomor WA owner belum diisi di Pengaturan, jadi WhatsApp akan meminta pilih kontak.</div>'}
+    ${ownerWa()?'':'<div class="notice warn">Nomor WA owner belum diisi di Pengaturan, jadi WhatsApp akan meminta pilih kontak.</div>'}
     <button class="btn wa blk" onclick="sendWa()">Kirim ke WhatsApp</button>
     <div style="display:flex;gap:8px;margin-top:8px">
       <button class="btn" style="flex:1" onclick="copyShift()">Salin teks</button>
       <button class="btn pri" style="flex:1" onclick="finishShift()">Selesai & mulai shift baru</button>
     </div>`);
 }
-function sendWa(){ const {text}=shiftText(); const n=waNumber(S.ownerWa); window.open(`https://wa.me/${n}?text=${encodeURIComponent(text)}`,'_blank'); }
+function sendWa(){ const {text}=shiftText(); const n=waNumber(ownerWa()); window.open(`https://wa.me/${n}?text=${encodeURIComponent(text)}`,'_blank'); }
 function copyShift(){
   const {text}=shiftText();
   const fallback=()=>{ const ta=document.createElement('textarea'); ta.value=text; document.body.appendChild(ta); ta.select(); try{document.execCommand('copy'); toast('Teks disalin');}catch(e){toast('Gagal menyalin');} ta.remove(); };
@@ -383,7 +386,7 @@ function autoBanner(){
 }
 function sendAutoShift(id){
   const x=SHIFTS.find(s=>s.id===id); if(!x) return;
-  window.open(`https://wa.me/${waNumber(S.ownerWa)}?text=${encodeURIComponent(x.text)}`,'_blank');
+  window.open(`https://wa.me/${waNumber(ownerWa())}?text=${encodeURIComponent(x.text)}`,'_blank');
   x.sent=true; save(K.shifts,SHIFTS); render();
 }
 function dismissAutoShift(id){ const x=SHIFTS.find(s=>s.id===id); if(!x) return; x.sent=true; save(K.shifts,SHIFTS); render(); }
@@ -440,7 +443,7 @@ function vAtur(){
 
     <div class="card"><b>Umum</b>
       <label class="field" style="margin-top:8px"><span>Nama usaha</span><input class="inp" id="bizIn" value="${esc(S.businessName)}"></label>
-      <label class="field"><span>Nomor WA owner (tujuan ringkasan shift)</span><input class="inp" id="waIn" inputmode="tel" placeholder="08xxxxxxxxxx" value="${esc(S.ownerWa)}"></label>
+      <label class="field"><span>Nomor WA owner (tujuan ringkasan shift)</span><input class="inp" id="waIn" inputmode="tel" placeholder="${DEFAULT_OWNER_WA}" value="${esc(ownerWa())}"></label>
       <label class="field"><span>PIN owner (4–6 angka)</span><input class="inp" id="pinIn" inputmode="numeric" value="${esc(S.pin)}"></label>
     </div>
     <button class="btn pri blk" style="margin-bottom:16px" onclick="saveGeneral()">Simpan pengaturan</button>
