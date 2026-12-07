@@ -4,8 +4,14 @@ const K = {settings:'mm_settings', tx:'mm_tx', session:'mm_session', shifts:'mm_
 const DEFAULT_MENU = [
   ['Matcha OG',13000],['Strawberry Cream Matcha',16000],['Matcha Cookies',16000],['Choco Matcha',16000],
   ['Matcha Cloud',15000],['Honey Matcha',15000],['Coconut Matcha',15000],['Milk Tea',16000],
-  ['Red Velvet Cloud',18000],['Taro Punch Matcha',18000],['Pistachio Matcha',18000]
+  ['Red Velvet Cloud',18000],['Taro Punch Matcha',18000],['Pistachio Matcha',18000],
+  ['Pure Matcha',10000],['Chocolate',10000],['Strawberry',10000],['Taro',10000],['Red Velvet',10000]
 ];
+const MENU_REV = 2; // naikkan setiap kali menu bawaan berubah
+// Menu tambahan per revisi, disisipkan otomatis ke HP yang sudah terpasang
+const MENU_UPDATES = {
+  2: {after:'Pistachio Matcha', items:[['Pure Matcha',10000],['Chocolate',10000],['Strawberry',10000],['Taro',10000],['Red Velvet',10000]]}
+};
 const METHODS = ['Tunai','QRIS','Transfer'];
 
 function uid(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,7); }
@@ -18,7 +24,7 @@ function defaultSettings(){
     outlets:['Outlet 1'], deviceOutlet:'Outlet 1',
     employees:['Karyawan 1','Karyawan 2'],
     menu: DEFAULT_MENU.map(([name,price],i)=>({id:'m'+(i+1), name, price, active:true})),
-    menuUpdatedAt: Date.now(),
+    menuUpdatedAt: Date.now(), menuRev: MENU_REV,
     notes:['Less sugar','Less ice','No ice']
   };
 }
@@ -27,6 +33,25 @@ let TX = load(K.tx, []);
 let SESSION = load(K.session, {employee:'', shiftStart: Date.now()});
 let SHIFTS = load(K.shifts, []);
 if(!load(K.settings,null)) save(K.settings, S);
+applyMenuUpdates();
+function applyMenuUpdates(){
+  let rev=S.menuRev||1, changed=false;
+  while(rev<MENU_REV){
+    rev++;
+    const u=MENU_UPDATES[rev]; if(!u) continue;
+    const has=n=>S.menu.some(m=>m.name.trim().toLowerCase()===n.toLowerCase());
+    let at=S.menu.findIndex(m=>m.name.trim().toLowerCase()===u.after.toLowerCase());
+    at = at<0 ? S.menu.length : at+1;
+    u.items.forEach(([name,price])=>{
+      if(has(name)) return;
+      S.menu.splice(at++, 0, {id:'m'+uid(), name, price, active:true});
+      changed=true;
+    });
+  }
+  S.menuRev=MENU_REV;
+  if(changed) S.menuUpdatedAt=Date.now();
+  save(K.settings,S);
+}
 if(S.menu.some(m=>m.img)){ S.menu.forEach(m=>delete m.img); save(K.settings,S); }
 
 function saveAll(){ save(K.settings,S); save(K.tx,TX); save(K.session,SESSION); save(K.shifts,SHIFTS); }
