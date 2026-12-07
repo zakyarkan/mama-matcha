@@ -105,7 +105,7 @@ let PAY = {method:'Tunai', paid:0};
 
 function vKasir(){
   const menu = S.menu.filter(m=>m.active);
-  $('#main').innerHTML = `<div class="grid">${menu.map(m=>{
+  $('#main').innerHTML = autoBanner() + `<div class="grid">${menu.map(m=>{
       const q = CART.filter(c=>c.id===m.id).reduce((a,c)=>a+c.qty,0);
       return `<button class="item has-img" onclick="addItem('${m.id}')"><div class="pic"><div class="ph">${esc((m.name||'?').trim()[0].toUpperCase())}</div>${imgTag(m.name)}</div><div class="txt"><div class="nm">${esc(m.name)}</div><div class="pr">${rp(m.price)}</div></div>${q?`<span class="q">${q}</span>`:''}</button>`;
     }).join('')}</div>` + (menu.length?'':'<p class="empty">Belum ada menu aktif.</p>');
@@ -250,7 +250,7 @@ function vLaporan(){
   const modes=[['shift','Shift ini'],['today','Hari ini'],['yest','Kemarin'],['7d','7 hari'],['month','Bulan ini'],['custom','Pilih tanggal']];
   const [a,b]=rangeOf(REP.mode); const r=summarize(a,b);
   const maxQ = r.items.length? r.items[0][1].qty : 1;
-  $('#main').innerHTML = `
+  $('#main').innerHTML = autoBanner() + `
     <button class="btn wa blk" style="margin-bottom:14px" onclick="openCloseShift()">📤 Tutup Shift & Kirim ke WA</button>
     <div class="seg">${modes.map(([k,l])=>`<button class="${REP.mode===k?'on':''}" onclick="REP.mode='${k}';vLaporan()">${l}</button>`).join('')}</div>
     ${REP.mode==='custom'?`<div class="row" style="margin-bottom:12px"><input type="date" class="inp" value="${REP.from}" onchange="REP.from=this.value;vLaporan()"><span>–</span><input type="date" class="inp" value="${REP.to}" onchange="REP.to=this.value;vLaporan()"></div>`:''}
@@ -272,13 +272,12 @@ function vLaporan(){
     ${r.voided?`<p class="small muted">${r.voided} transaksi dibatalkan (tidak dihitung).</p>`:''}`;
 }
 
-function shiftText(){
-  const start=SESSION.shiftStart||sod(Date.now()), end=Date.now();
+function shiftText(start=SESSION.shiftStart||sod(Date.now()), end=Date.now(), auto=false){
   const r=summarize(start,end+1);
   const L=[];
-  L.push(`*Tutup Shift — ${S.businessName}*`);
+  L.push(`*Tutup Shift — ${S.businessName}*${auto?' (otomatis, ganti hari)':''}`);
   L.push(`Outlet: ${S.deviceOutlet}`);
-  L.push(`Karyawan: ${SESSION.employee||'-'}`);
+  L.push(`Karyawan: ${auto ? (r.emps.map(e=>e[0]).join(', ')||'-') : (SESSION.employee||'-')}`);
   L.push(`Waktu: ${fDT(start)} – ${fDate(start)===fDate(end)?fTime(end):fDT(end)}`);
   L.push('');
   L.push(`*Omzet: ${rp(r.omzet)}*`);
@@ -298,7 +297,7 @@ function waNumber(n){ n=String(n||'').replace(/\D/g,''); if(n.startsWith('0')) n
 function openCloseShift(){
   const {text} = shiftText();
   sheet(shead('Tutup Shift')+`
-    <p class="small muted" style="margin-top:0">Ringkasan sejak shift dimulai. Kirim ke WA owner, lalu tekan <b>Selesai</b> untuk memulai shift baru.</p>
+    <p class="small muted" style="margin-top:0">Ringkasan sejak shift dimulai. Kirim ke WA owner, lalu tekan <b>Selesai</b> untuk memulai shift baru. Kalau lupa, shift otomatis ditutup saat ganti hari (jam 00.00).</p>
     <pre style="white-space:pre-wrap;background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px;font:13.5px/1.5 system-ui,sans-serif;margin:0 0 12px">${esc(text)}</pre>
     ${S.ownerWa?'':'<div class="notice warn">Nomor WA owner belum diisi di Pengaturan, jadi WhatsApp akan meminta pilih kontak.</div>'}
     <button class="btn wa blk" onclick="sendWa()">Kirim ke WhatsApp</button>
@@ -321,6 +320,48 @@ function finishShift(){
   closeSheet(); go('kasir'); pickEmployee(false);
   toast('Shift ditutup');
 }
+
+/* ---------- Tutup shift otomatis saat ganti hari (00.00) ---------- */
+function autoCloseShift(){
+  const today=sod(Date.now());
+  if(!SESSION.shiftStart || SESSION.shiftStart>=today) return false;
+  // tutup per hari kalender, supaya satu ringkasan tidak pernah mencakup dua hari
+  while(SESSION.shiftStart < today){
+    const start=SESSION.shiftStart, end=sod(start)+DAY-1;
+    const {text,r}=shiftText(start,end,true);
+    if(r.count||r.voided){
+      SHIFTS.push({id:uid(), start, end, outlet:S.deviceOutlet, employee:r.emps.map(e=>e[0]).join(', '),
+        omzet:r.omzet, cups:r.cups, count:r.count, text, auto:true, sent:false});
+    }
+    SESSION.shiftStart=end+1;
+  }
+  SESSION.employee='';
+  save(K.shifts,SHIFTS); save(K.session,SESSION);
+  return true;
+}
+function checkNewDay(){
+  if(!autoCloseShift()) return;
+  histDay=sod(Date.now());
+  const busy = $('#sheetRoot').innerHTML!=='';   // jangan ganggu kalau sedang input pesanan
+  render();
+  if(!busy) pickEmployee(false);
+  toast('Hari berganti — shift sebelumnya ditutup otomatis', 3500);
+}
+const pendingAuto = () => SHIFTS.filter(x=>x.auto && !x.sent).slice(-3);
+function autoBanner(){
+  return pendingAuto().map(x=>`<div class="notice warn">
+      Shift <b>${fDate(x.start)}</b> ditutup otomatis karena ganti hari · ${rp(x.omzet)} · ${x.cups} cup. Ringkasannya belum dikirim ke owner.
+      <div style="display:flex;gap:6px;margin-top:8px">
+        <button class="btn wa sm" onclick="sendAutoShift('${x.id}')">Kirim ke WA</button>
+        <button class="btn sm" onclick="dismissAutoShift('${x.id}')">Abaikan</button>
+      </div></div>`).join('');
+}
+function sendAutoShift(id){
+  const x=SHIFTS.find(s=>s.id===id); if(!x) return;
+  window.open(`https://wa.me/${waNumber(S.ownerWa)}?text=${encodeURIComponent(x.text)}`,'_blank');
+  x.sent=true; save(K.shifts,SHIFTS); render();
+}
+function dismissAutoShift(id){ const x=SHIFTS.find(s=>s.id===id); if(!x) return; x.sent=true; save(K.shifts,SHIFTS); render(); }
 
 /* ================= PENGATURAN ================= */
 const ownerOn = () => Date.now()<ownerUnlockedUntil;
@@ -502,7 +543,10 @@ function resetTx(){
 }
 
 /* ================= START ================= */
+autoCloseShift();
 render();
+setInterval(checkNewDay, 30000);
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible') checkNewDay(); });
 if(!SESSION.employee) pickEmployee(false);
 if('serviceWorker' in navigator && location.protocol.startsWith('http')){
   window.addEventListener('load', ()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
