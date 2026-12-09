@@ -330,19 +330,18 @@ function vRiwayat(){
         <div class="small muted">${fTime(t.ts)}</div></div>
         <div class="txline">${t.items.map(i=>`${i.qty}× ${esc(i.name)}${i.note?` <i>(${esc(i.note)})</i>`:''}`).join('<br>')}</div>
         <div class="txline">👤 ${esc(t.employee)}${t.method==='Tunai'?` · bayar ${rp(t.paid)} · kembali ${rp(t.change)}`:''}</div>
-        ${t.voided?'':`<div style="text-align:right;margin-top:6px"><button class="btn sm dan" onclick="voidTx('${t.id}')">Batalkan <span class="lock">🔒</span></button></div>`}
+        ${t.voided?`<div class="txline" style="color:var(--red)">✕ Dibatalkan${t.voidBy?' oleh '+esc(t.voidBy):''}${t.voidTs?' · '+fTime(t.voidTs):''}</div>`
+                  :`<div style="text-align:right;margin-top:6px"><button class="btn sm dan" onclick="voidTx('${t.id}')">Batalkan</button></div>`}
       </div>`).join('') : '<p class="empty">Belum ada transaksi di hari ini.</p>'}`;
 }
 function voidTx(id){
-  withPin(()=>{
-    const t=TX.find(x=>x.id===id); if(!t||t.voided) return;
-    sheet(shead('Batalkan transaksi?')+`<p>${rp(t.total)} · ${t.method} · ${fTime(t.ts)}<br><span class="muted small">Transaksi tetap terlihat di riwayat dengan tanda "Dibatalkan", tapi tidak dihitung di laporan. Bahan yang terpakai dikembalikan ke stok.</span></p>
-      <div style="display:flex;gap:8px"><button class="btn" style="flex:1" onclick="closeSheet()">Tidak</button><button class="btn dan" style="flex:1" onclick="doVoid('${id}')">Ya, batalkan</button></div>`);
-  }, 'Membatalkan transaksi memerlukan PIN owner');
+  const t=TX.find(x=>x.id===id); if(!t||t.voided) return;
+  sheet(shead('Batalkan transaksi?')+`<p>${rp(t.total)} · ${t.method} · ${fTime(t.ts)}<br><span class="muted small">Transaksi tetap terlihat di riwayat dengan tanda "Dibatalkan", tapi tidak dihitung di laporan. Bahan yang terpakai dikembalikan ke stok.</span></p>
+    <div style="display:flex;gap:8px"><button class="btn" style="flex:1" onclick="closeSheet()">Tidak</button><button class="btn dan" style="flex:1" onclick="doVoid('${id}')">Ya, batalkan</button></div>`);
 }
 function doVoid(id){
   const t=TX.find(x=>x.id===id); if(!t) return;
-  t.voided=true; t.voidTs=Date.now();
+  t.voided=true; t.voidTs=Date.now(); t.voidBy=SESSION.employee||'-';
   save(K.tx,TX);
   if(t.use){ applyUse(t.use,+1); saveStock(); }
   pushVoid(t); closeSheet(); render(); toast('Transaksi dibatalkan');
@@ -933,7 +932,7 @@ function syncPushMany(items){
 }
 const syncPush = (path,data) => syncPushMany([{path,data}]);
 const tag = o => clean({...o, outletKey:outletKey(), deviceId:DEVICE_ID});
-const txItem    = t => ({path:bizPath('tx',t.id), data:tag(t)});
+const txItem    = t => ({path:bizPath('tx',t.id), data:tag({...t, voidBy:undefined})});
 const expItem   = e => ({path:bizPath('exp',e.id), data:tag(e)});
 const shiftItem = x => ({path:bizPath('shifts',x.id), data:tag(x)});
 function logItem(l){ if(!l.id) l.id=uid(); return {path:bizPath('stocklog',l.id), data:tag({...l, outlet:S.deviceOutlet})}; }

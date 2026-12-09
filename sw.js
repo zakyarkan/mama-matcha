@@ -1,4 +1,4 @@
-const CACHE = 'mamamatcha-v21';
+const CACHE = 'mamamatcha-v22';
 const FILES = ['./', './index.html', './app.js', './style.css', './sync.js', './firebase.js', './manifest.json', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
