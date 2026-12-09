@@ -888,8 +888,14 @@ const dayKey = ts => { const d=new Date(ts); return `${d.getFullYear()}-${pad(d.
 const bizPath = (...a) => ['biz',BIZ,...a].join('/');
 const clean = o => JSON.parse(JSON.stringify(o));   // Firestore menolak nilai undefined
 let SYNC_N=0, SYNC_STATE=null;
+// Peran HP: 'owner' = HP pribadi owner / uji coba (penjualan TIDAK dikirim, hanya menu), 'outlet' = HP kasir outlet
+const devRole = () => { try{ return localStorage.getItem(PFX+'devrole')||''; }catch(e){ return ''; } };
+const isOwnerPhone = () => devRole()==='owner';
 
 function syncPushMany(items){
+  // HP owner/uji coba hanya mengirim menu & pengaturan, supaya data uji coba tidak tercampur dengan outlet
+  if(isOwnerPhone()) items=items.filter(it=>it && it.path.includes('/meta/'));
+  if(!items.filter(Boolean).length) return;
   try{
     const q=JSON.parse(localStorage.getItem(PFX+'syncq')||'[]');
     const idx=new Map(q.map((x,i)=>[x.path,i]));
@@ -911,7 +917,7 @@ function logItem(l){ if(!l.id) l.id=uid(); return {path:bizPath('stocklog',l.id)
 function stockItemDoc(){
   // HP yang belum mengisi stok (mis. HP owner) tidak mengirim stok, supaya tidak menimpa stok outlet
   if(!STK.init) return null;
-  return {path:bizPath('outletStock',outletKey()), data:clean({outlet:S.deviceOutlet, outletKey:outletKey(), deviceId:DEVICE_ID, init:!!STK.init,
+  return {path:bizPath('outletStock',`${outletKey()}_${DEVICE_ID}`), data:clean({outlet:S.deviceOutlet, outletKey:outletKey(), deviceId:DEVICE_ID, init:!!STK.init,
     items:STOCK_ITEMS.map(x=>({id:x.id, name:x.name, unit:x.unit, qty:stockQty(x.id), low:stockLow(x.id)})), updatedAt:Date.now()})};
 }
 function usageLogsBetween(a,b){   // pemakaian manual (mis. susu) yang dicatat di riwayat stok
@@ -994,6 +1000,7 @@ function renderSyncBadge(){
   if(!st) { t='☁️ …'; }
   else if(!navigator.onLine){ t='☁️ offline'+(st.pending?` · ${st.pending}`:''); cls='warn'; }
   else if(!st.user){ t='☁️ menyambung'; }
+  else if(isOwnerPhone()){ t='☁️ HP owner'; }
   else if(st.pending){ t=`☁️ ${st.pending} antre`; }
   else t='☁️ ✓';
   el.textContent=t; el.className='chip'+(cls?' '+cls:'');
@@ -1005,13 +1012,16 @@ function syncCardHtml(){
     <div class="kv"><span>Status</span><b>${stat}</b></div>
     <div class="kv"><span>Menunggu dikirim</span><b>${st.pending||0} data</b></div>
     <div class="kv"><span>Terakhir terkirim</span><b>${st.lastSync?fDT(st.lastSync):'-'}</b></div>
-    <div class="kv"><span>HP ini</span><b>${esc(S.deviceOutlet)} · ${DEVICE_ID.slice(-5)}</b></div>
+    <div class="kv"><span>HP ini</span><b>${isOwnerPhone()?'📱 HP owner / uji coba':esc(S.deviceOutlet)} · ${DEVICE_ID.slice(-5)}</b></div>
+    ${isOwnerPhone()?`<div class="notice ok" style="margin-top:8px">Penjualan, stok & shift di HP ini <b>tidak dikirim</b> ke dashboard (aman untuk uji coba). Hanya menu & pengaturan yang dikirim.</div>`:''}
     ${st.error?`<div class="notice warn" style="margin-top:8px">${esc(st.error)}</div>`:''}
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
       <button class="btn sm" onclick="window.SYNC?SYNC.flush():toast('Modul sinkron belum siap, cek internet')">Sinkron sekarang</button>
       ${st.owner ? `<button class="btn sm" onclick="SYNC.logoutOwner()">Keluar owner</button>`
                  : `<button class="btn sm pri" onclick="window.SYNC?SYNC.loginOwner():toast('Modul sinkron belum siap, cek internet')">Login owner (Google)</button>`}
       <a class="btn sm" href="${DASHBOARD_URL}" target="_blank" rel="noopener">📊 Dashboard owner</a>
+      ${isOwnerPhone()?`<button class="btn sm" onclick="askDeviceRole(true)">Jadikan HP outlet</button>`
+                      :(st.owner?`<button class="btn sm" onclick="askDeviceRole(true)">Jadikan HP owner / uji coba</button>`:'')}
     </div>
     ${st.owner?`<p class="small muted" style="margin:10px 0 6px">Masuk sebagai owner. Perubahan menu, harga, outlet, nomor WA & PIN di HP ini otomatis dikirim ke semua HP ${esc(S.businessName)}.</p>
       <button class="btn sm" onclick="pushConfig();toast('Menu & pengaturan dikirim ke semua HP')">Kirim menu & pengaturan HP ini ke semua HP</button>`:''}
@@ -1039,7 +1049,24 @@ function limitedSettingsHtml(){
       </div>
     </div>`;
 }
-window.SYNC_APP = { biz:BIZ, prefix:PFX, outletKey, inboxSince, onInbox:applyInbox, onConfig:applyConfig, onStatus:onSyncStatus, initialUpload, toast };
+// Ditanyakan saat login owner: HP ini HP pribadi owner (uji coba) atau HP outlet?
+function askDeviceRole(force){
+  if(!force && devRole()) return;
+  sheet(shead('HP ini dipakai untuk apa?', !!force)+`<p class="small" style="margin-top:0">Supaya data uji coba tidak tercampur dengan outlet di Dashboard Owner.</p>
+    <button class="list-btn" onclick="setDeviceRole('owner')"><span>📱 <b>HP pribadi owner / uji coba</b><div class="small muted" style="font-weight:400">Penjualan, stok & shift di HP ini tidak dikirim. Hanya menu & pengaturan.</div></span></button>
+    <button class="list-btn" onclick="setDeviceRole('outlet')"><span>🏪 <b>HP kasir outlet</b> (${esc(S.deviceOutlet)})<div class="small muted" style="font-weight:400">Semua penjualan dikirim ke dashboard seperti biasa.</div></span></button>`, {locked:!force});
+}
+function setDeviceRole(role){
+  try{ localStorage.setItem(PFX+'devrole', role); }catch(e){}
+  if(role==='owner'){ // buang antrean data penjualan HP ini (menu & pengaturan tetap dikirim)
+    try{ const q=JSON.parse(localStorage.getItem(PFX+'syncq')||'[]').filter(x=>x.path.includes('/meta/')); localStorage.setItem(PFX+'syncq', JSON.stringify(q)); }catch(e){}
+  } else initialUpload();
+  closeSheet(); render(); renderSyncBadge();
+  if(!SESSION.employee) pickEmployee(false);   // layar nama sempat tertutup pertanyaan ini
+  toast(role==='owner'?'HP ini ditandai HP owner — data uji coba tidak dikirim':'HP ini ditandai HP outlet', 3000);
+  const c=document.getElementById('syncCard'); if(c) c.outerHTML=syncCardHtml();
+}
+window.SYNC_APP = { biz:BIZ, prefix:PFX, outletKey, inboxSince, onInbox:applyInbox, onConfig:applyConfig, onStatus:onSyncStatus, initialUpload, toast, onOwnerLogin:()=>askDeviceRole(false) };
 window.addEventListener('online', renderSyncBadge); window.addEventListener('offline', renderSyncBadge);
 
 

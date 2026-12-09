@@ -98,7 +98,9 @@ onAuthStateChanged(auth, async u=>{
     A.toast && A.toast('Akun '+u.email+' bukan akun owner.');
     await signOut(auth); return;
   }
+  const wasOwner=ST.owner;
   ST.user=u; ST.owner=isOwnerUser(u);
+  if(ST.owner && !wasOwner && A.onOwnerLogin) setTimeout(()=>A.onOwnerLogin(), 300);
   if(!u){ unsubscribeAll(); status(); ensureSignedIn(); return; }
   if(!localStorage.getItem(INITKEY)){ // pertama kali tersambung: unggah semua data lama sekali
     try{ A.initialUpload(); localStorage.setItem(INITKEY, String(Date.now())); }catch(e){ console.warn(e); }
