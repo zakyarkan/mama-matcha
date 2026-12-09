@@ -17,7 +17,8 @@ const FIREBASE_CONFIG = {
   messagingSenderId: "625136089977",
   appId: "1:625136089977:web:a3aa47dc70674ca4d00da8"
 };
-const OWNER_EMAIL = 'zakyarkant@gmail.com';
+// Daftar akun Google owner (harus sama dengan daftar di firestore.rules)
+const OWNER_EMAILS = ['zakyarkant@gmail.com', 'uniquenunik44@gmail.com'];
 
 const A = window.SYNC_APP;
 const QKEY = A.prefix + 'syncq';
@@ -91,7 +92,7 @@ function subscribe(){
 function unsubscribeAll(){ if(unsubCfg) unsubCfg(); if(unsubInbox) unsubInbox(); unsubCfg=unsubInbox=null; inboxKey=''; }
 
 /* ---------- login ---------- */
-const isOwnerUser = u => !!(u && !u.isAnonymous && u.email && u.email.toLowerCase()===OWNER_EMAIL);
+const isOwnerUser = u => !!(u && !u.isAnonymous && u.email && OWNER_EMAILS.includes(u.email.toLowerCase()));
 onAuthStateChanged(auth, async u=>{
   if(u && !u.isAnonymous && !isOwnerUser(u)){   // akun Google lain: tolak, kembali anonim
     A.toast && A.toast('Akun '+u.email+' bukan akun owner.');
@@ -115,7 +116,7 @@ getRedirectResult(auth).catch(()=>{});
 auth.authStateReady ? auth.authStateReady().then(()=>{ if(!auth.currentUser) ensureSignedIn(); }) : ensureSignedIn();
 
 async function loginOwner(){
-  const p=new GoogleAuthProvider(); p.setCustomParameters({prompt:'select_account', login_hint:OWNER_EMAIL});
+  const p=new GoogleAuthProvider(); p.setCustomParameters({prompt:'select_account'});
   try{ await signInWithPopup(auth,p); }
   catch(e){
     if(e && (e.code==='auth/popup-blocked' || e.code==='auth/operation-not-supported-in-this-environment')) return signInWithRedirect(auth,p);
@@ -130,5 +131,5 @@ window.addEventListener('syncq', ()=>{ status(); setTimeout(flush, 300); });
 document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible') flush(); });
 setInterval(flush, 30000);
 
-window.SYNC = { flush, loginOwner, logoutOwner, isOwner:()=>ST.owner, resubscribe:()=>subscribe(), state:()=>({...ST, pending:readQ().length}), ownerEmail:OWNER_EMAIL };
+window.SYNC = { flush, loginOwner, logoutOwner, isOwner:()=>ST.owner, resubscribe:()=>subscribe(), state:()=>({...ST, pending:readQ().length}), ownerEmails:OWNER_EMAILS };
 status();

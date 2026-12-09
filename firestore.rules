@@ -7,7 +7,7 @@ service cloud.firestore {
     function signedIn() { return request.auth != null; }
     function isOwner() {
       return signedIn()
-        && request.auth.token.email == 'zakyarkant@gmail.com'
+        && request.auth.token.email in ['zakyarkant@gmail.com', 'uniquenunik44@gmail.com']
         && request.auth.token.email_verified == true;
     }
     function validBiz(biz) { return biz in ['mamamatcha', 'tahukocek']; }
