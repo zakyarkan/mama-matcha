@@ -140,6 +140,23 @@ async function ensureSetup2(biz){
   await setDoc(doc(db,'biz',biz,'meta','config'), nc);
 }
 
+// Batas "menipis" bawaan (dipakai kalau HP outlet belum mengirim batasnya sendiri)
+const LOWS = { mamamatcha:{cup:20, matcha:5, strawberry:3, taro:3, chocolate:3, redvelvet:3, uht:2, skm:2}, tahukocek:{sterofoam:20, tahu:30} };
+async function sharedStock(biz, name, docs){
+  const key=slugKey(name), mine=docs.filter(s=>s.outlet===name || s.outletKey===key);
+  const latest=[...mine].sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0))[0];
+  let base=null;
+  try{ const q=await getDocs(query(collection(db,'biz',biz,'outlets',key,'stockbase'), orderBy('ts','desc'), limit(1))); base=q.docs.length?q.docs[0].data():null; }catch(e){ console.warn('stockbase', e); }
+  if(!base) return latest ? {...latest, outlet:name} : null;   // HP versi lama: tampilkan posisi terakhir yang dikirim
+  const q={...base.qty}, add=u=>Object.entries(u||{}).forEach(([k,v])=>{ q[k]=(q[k]||0)+(+v||0); });
+  const devs=mine.filter(s=>s.baseId===base.id); devs.forEach(s=>add(s.d));
+  try{ const ins=await getDocs(query(collection(db,'biz',biz,'outlets',key,'inbox'), where('ts','>',base.ts||0))); ins.docs.forEach(d=>{ const e=d.data(); if(e.type==='in') add(e.changes); }); }catch(e){ console.warn('inbox', e); }
+  const lows={}; ((latest&&latest.items)||[]).forEach(i=>{ lows[i.id]=i.low; });
+  return {outlet:name, outletKey:key, init:true, devices:devs.length,
+    items:BIZ[biz].items.map(([id,n,u])=>({id, name:n, unit:u, qty:q[id]||0, low:lows[id]??LOWS[biz][id]??0})),
+    updatedAt:Math.max(base.ts||0, ...devs.map(s=>s.updatedAt||0))};
+}
+
 window.load=async function load(){
   if(LOADING) return; LOADING=true;
   if(!DATA[CUR]) $('#main').innerHTML='<p class="empty">Memuat data…</p>';
@@ -152,10 +169,11 @@ window.load=async function load(){
       getDocs(query(collection(db,'biz',CUR,'shifts'), orderBy('end','desc'), limit(10))),
       getDoc(doc(db,'biz',CUR,'meta','config'))
     ]);
-    // satu outlet bisa punya beberapa dokumen stok (per HP): tampilkan yang paling baru per outlet
-    const latest={}; stockSnap.docs.map(d=>({...d.data(), outlet:alias(CUR,d.data().outlet)})).forEach(x=>{ const k=x.outlet; if(!latest[k] || (x.updatedAt||0)>(latest[k].updatedAt||0)) latest[k]=x; });
-    const allStocks=stockSnap.docs.map(d=>d.data());
-    DATA[CUR]={daily:daily.map(d=>({...d, outlet:alias(CUR,d.outlet)})), dailyOther, stocks:Object.values(latest), allStocks, shifts:shiftSnap.docs.map(d=>({...d.data(), outlet:alias(CUR,d.data().outlet), id:d.id})), cfg:cfgSnap.exists()?cfgSnap.data():null, rg};
+    // satu outlet bisa dipakai beberapa HP: stoknya digabung (stok awal/koreksi terakhir + perubahan semua HP + kiriman owner)
+    const allStocks=stockSnap.docs.map(d=>({...d.data(), outlet:alias(CUR,d.data().outlet)}));
+    const names=[...new Set([...((cfgSnap.exists()&&cfgSnap.data().outlets)||[]), ...allStocks.map(s=>s.outlet)])];
+    const stocks=(await Promise.all(names.map(n=>sharedStock(CUR,n,allStocks)))).filter(Boolean);
+    DATA[CUR]={daily:daily.map(d=>({...d, outlet:alias(CUR,d.outlet)})), dailyOther, stocks, allStocks, shifts:shiftSnap.docs.map(d=>({...d.data(), outlet:alias(CUR,d.data().outlet), id:d.id})), cfg:cfgSnap.exists()?cfgSnap.data():null, rg};
     LAST=Date.now(); render();
   }catch(e){
     console.warn(e);
@@ -222,7 +240,7 @@ function render(){
       <div class="card"><h3>Per karyawan</h3>${Object.entries(r.emps).sort((a,b)=>b[1].sum-a[1].sum).map(([n,v])=>`<div class="kv"><span>${esc(n)} <span class="muted small">(${v.n} trx · ${v.cups} ${U})</span></span><b>${rp(v.sum)}</b></div>`).join('')||'<p class="muted small">-</p>'}</div>
       <div class="card"><h3>Bahan terpakai</h3>${B.items.filter(([id])=>r.use[id]).map(([id,n,u])=>`<div class="kv"><span>${n}</span><b>${r.use[id]} <span class="muted small">${u}</span></b></div>`).join('')||'<p class="muted small">-</p>'}</div>
     </div>
-    <h3 style="margin:18px 0 8px">Stok tiap outlet <span class="small muted" style="font-weight:400">(posisi terakhir yang tersinkron)</span></h3>
+    <h3 style="margin:18px 0 8px">Stok tiap outlet <span class="small muted" style="font-weight:400">(gabungan semua HP di outlet itu)</span></h3>
     ${outNames.length?outNames.map(n=>stockCard(n, D.stocks.find(s=>s.outlet===n))).join(''):'<p class="muted small">Belum ada outlet yang tersinkron. Buka aplikasi kasir di HP outlet saat online.</p>'}
     ${devicesHtml(D)}
     <h3 style="margin:18px 0 8px">Shift terakhir</h3>
@@ -233,7 +251,7 @@ function stockCard(name, s){
   const rows = s ? s.items.map(i=>{ const st=!s.init?'':i.qty<=0?'<span class="pill out">Habis</span>':i.qty<=i.low?'<span class="pill low">Menipis</span>':''; return `<div class="kv"><span>${esc(i.name)}</span><span>${st} <b>${s.init?i.qty:'–'}</b> <span class="muted small">${esc(i.unit)}</span></span></div>`; }).join('')
                  : '<p class="muted small">HP outlet ini belum pernah mengirim data stok.</p>';
   const key = slugKey(name);
-  return `<div class="card"><div class="outhead"><b>${esc(name)}</b>${s?`<span class="small muted">sinkron ${ago(s.updatedAt)}</span>`:''}</div>
+  return `<div class="card"><div class="outhead"><b>${esc(name)}</b>${s?`<span class="small muted">${s.devices>1?`gabungan ${s.devices} HP · `:''}sinkron ${ago(s.updatedAt)}</span>`:''}</div>
     ${s && !s.init?'<p class="small" style="color:var(--red);margin:0 0 6px">Stok awal belum diisi</p>':''}${rows}
     <div style="display:flex;gap:8px;margin-top:10px">
       <button class="btn sm pri" style="flex:1" onclick="stockForm('${esc(key)}','${esc(name)}','in')">+ Tambah stok</button>
@@ -360,7 +378,12 @@ window.stockForm=(key,name,mode,hasInit)=>{
     const id='o'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
     const ev={ts:Date.now(), type:set?(hasInit?'adjust':'init'):'in', changes:ch, note:$('#stNote').value.trim(), by:'Owner'};
     $('#stSend').disabled=true;
-    try{ await setDoc(doc(db,'biz',CUR,'outlets',key,'inbox',id), ev); closeSheet(); toast(`Terkirim ke ${name}. Masuk saat HP outlet online.`,3500); }
+    try{
+      // stok awal/koreksi = angka acuan bersama untuk semua HP di outlet itu
+      if(set) await setDoc(doc(db,'biz',CUR,'outlets',key,'stockbase',id), {ts:ev.ts, type:ev.type, qty:ch, note:ev.note, by:'Owner (dashboard)', outlet:name, outletKey:key, deviceId:'dashboard'});
+      await setDoc(doc(db,'biz',CUR,'outlets',key,'inbox',id), ev);
+      closeSheet(); toast(`Terkirim ke ${name}. Masuk ke semua HP outlet itu saat online.`,3500); load();
+    }
     catch(e){ $('#stSend').disabled=false; toast('Gagal mengirim: '+(e.code||e)); }
   };
 };
