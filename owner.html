@@ -53,11 +53,14 @@ pre{white-space:pre-wrap;background:#fff;border:1px solid var(--line);border-rad
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 @media(max-width:560px){.grid2{grid-template-columns:1fr}}
 .empty{color:var(--muted);text-align:center;padding:16px}
+.ver{font-size:11px;font-weight:600;opacity:.6;margin-left:4px}
+.tip7{font-size:12.5px;color:var(--muted);min-height:18px;margin:2px 0 4px}.tip7 b{color:var(--ink)}
+.b7{cursor:pointer}.b7.on path{opacity:.75}
 </style>
 </head>
 <body>
 <header>
-  <div class="hrow"><div class="ttl">📊 Dashboard Owner</div><span class="who" id="who"></span><button class="btn sm light hidden" id="outBtn" style="display:none">Keluar</button></div>
+  <div class="hrow"><div class="ttl">📊 Dashboard Owner <span class="ver">V.1.1</span></div><span class="who" id="who"></span><button class="btn sm light hidden" id="outBtn" style="display:none">Keluar</button></div>
   <div class="tabs" id="tabs" style="display:none">
     <button class="mm on" data-b="mamamatcha">🍵 Mamamatcha</button>
     <button class="tk" data-b="tahukocek">🔥 Tahu Kocek</button>

@@ -64,6 +64,7 @@ function range(mode){
   if(mode==='today') return [dayKey(t), dayKey(t)];
   if(mode==='yest') return [dayKey(d(-1)), dayKey(d(-1))];
   if(mode==='7d') return [dayKey(d(-6)), dayKey(t)];
+  if(mode==='lastmonth') return [dayKey(new Date(t.getFullYear(), t.getMonth()-1, 1)), dayKey(new Date(t.getFullYear(), t.getMonth(), 0))];
   return [dayKey(new Date(t.getFullYear(), t.getMonth(), 1)), dayKey(t)];
 }
 
@@ -163,17 +164,18 @@ window.load=async function load(){
   const rg=range(MODE), other=CUR==='mamamatcha'?'tahukocek':'mamamatcha';
   try{
     await ensureOfficial(CUR); await ensureOfficial(other); await ensureSetup2(CUR); await ensureSetup2(other);
-    const [daily, dailyOther, stockSnap, shiftSnap, cfgSnap] = await Promise.all([
+    const [daily, dailyOther, stockSnap, shiftSnap, cfgSnap, week] = await Promise.all([
       dailyFor(CUR,rg), dailyFor(other,rg),
       getDocs(collection(db,'biz',CUR,'outletStock')),
       getDocs(query(collection(db,'biz',CUR,'shifts'), orderBy('end','desc'), limit(10))),
-      getDoc(doc(db,'biz',CUR,'meta','config'))
+      getDoc(doc(db,'biz',CUR,'meta','config')),
+      MODE==='7d' ? null : dailyFor(CUR, range('7d'))   // untuk grafik omzet 7 hari
     ]);
     // satu outlet bisa dipakai beberapa HP: stoknya digabung (stok awal/koreksi terakhir + perubahan semua HP + kiriman owner)
     const allStocks=stockSnap.docs.map(d=>({...d.data(), outlet:alias(CUR,d.data().outlet)}));
     const names=[...new Set([...((cfgSnap.exists()&&cfgSnap.data().outlets)||[]), ...allStocks.map(s=>s.outlet)])];
     const stocks=(await Promise.all(names.map(n=>sharedStock(CUR,n,allStocks)))).filter(Boolean);
-    DATA[CUR]={daily:daily.map(d=>({...d, outlet:alias(CUR,d.outlet)})), dailyOther, stocks, allStocks, shifts:shiftSnap.docs.map(d=>({...d.data(), outlet:alias(CUR,d.data().outlet), id:d.id})), cfg:cfgSnap.exists()?cfgSnap.data():null, rg};
+    DATA[CUR]={daily:daily.map(d=>({...d, outlet:alias(CUR,d.outlet)})), week:(week||daily), dailyOther, stocks, allStocks, shifts:shiftSnap.docs.map(d=>({...d.data(), outlet:alias(CUR,d.data().outlet), id:d.id})), cfg:cfgSnap.exists()?cfgSnap.data():null, rg};
     LAST=Date.now(); render();
   }catch(e){
     console.warn(e);
@@ -203,6 +205,148 @@ function combine(daily){
   return r;
 }
 
+/* ---------- grafik omzet 7 hari terakhir ---------- */
+const DN=['Min','Sen','Sel','Rab','Kam','Jum','Sab'];
+const short=v=>v>=1e6?(v/1e6).toFixed(v>=1e7?0:1).replace('.',',')+' jt':v>=1000?Math.round(v/1000)+' rb':String(Math.round(v));
+function niceMax(v){ if(v<=0) return 100000; const p=Math.pow(10,Math.floor(Math.log10(v))); for(const m of [1,1.5,2,2.5,3,4,5,6,8,10]) if(m*p>=v) return m*p; return 10*p; }
+function chart7(week){
+  const t=new Date(); t.setHours(0,0,0,0);
+  const days=[...Array(7)].map((_,i)=>{ const d=new Date(t); d.setDate(d.getDate()-6+i); return d; });
+  const pts=days.map(d=>{ const k=dayKey(d), xs=week.filter(x=>x.date===k);
+    return {d, k, omzet:xs.reduce((a,x)=>a+(x.omzet||0),0), count:xs.reduce((a,x)=>a+(x.count||0),0), cups:xs.reduce((a,x)=>a+(x.cups||0),0)}; });
+  const tot=pts.reduce((a,p)=>a+p.omzet,0), max=niceMax(Math.max(...pts.map(p=>p.omzet)));
+  const W=640, H=230, L=52, R=10, T=22, Bt=184, slot=(W-L-R)/7, bw=Math.min(46, slot*0.56);
+  const y=v=>Bt-(v/max)*(Bt-T);
+  const hi=pts.reduce((m,p,i)=>p.omzet>pts[m].omzet?i:m,0);
+  window.__W7=pts; window.__W7U=BIZ[CUR].unit;
+  const grid=[0,max/2,max].map(v=>`<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="#e3e7ec" ${v?'stroke-dasharray="3 4"':''}/><text x="${L-8}" y="${y(v)+4}" text-anchor="end" font-size="11" fill="#6b7480">${v?short(v):'0'}</text>`).join('');
+  const bars=pts.map((p,i)=>{
+    const cx=L+slot*i+slot/2, x=cx-bw/2, top=y(p.omzet), h=Bt-top, r=Math.min(4,h);
+    const path=h>0?`<path d="M${x},${Bt} V${top+r} Q${x},${top} ${x+r},${top} H${x+bw-r} Q${x+bw},${top} ${x+bw},${top+r} V${Bt} Z" fill="var(--acc)"/>`:'';
+    const today=i===6, lab=(today||i===hi)&&p.omzet>0;
+    return `<g class="b7" data-i="${i}" onmouseenter="tip7(${i})" onclick="tip7(${i})">${path}
+      <rect x="${cx-slot/2}" y="${T-10}" width="${slot}" height="${Bt-T+40}" fill="transparent"/>
+      ${lab?`<text x="${cx}" y="${top-6}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1c232b">${short(p.omzet)}</text>`:''}
+      <text x="${cx}" y="${Bt+17}" text-anchor="middle" font-size="11.5" fill="${today?'#1c232b':'#6b7480'}" font-weight="${today?700:400}">${today?'Hari ini':DN[p.d.getDay()]}</text>
+      <text x="${cx}" y="${Bt+32}" text-anchor="middle" font-size="10.5" fill="#6b7480">${pad(p.d.getDate())}/${pad(p.d.getMonth()+1)}</text></g>`;
+  }).join('');
+  return `<div class="card"><div class="outhead"><h3 style="margin:0;flex:1">Omzet 7 hari terakhir</h3><span class="small muted">total <b style="color:var(--ink)">${rp(tot)}</b> · rata-rata ${rp(tot/7)}/hari</span></div>
+    <div class="tip7" id="tip7">Ketuk batang untuk melihat angkanya</div>
+    <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Grafik omzet 7 hari terakhir" style="display:block" onmouseleave="tip7(-1)">${grid}<line x1="${L}" x2="${W-R}" y1="${Bt}" y2="${Bt}" stroke="#c9ced5"/>${bars}</svg>
+    <details class="small"><summary class="muted" style="cursor:pointer">Lihat sebagai tabel</summary>
+      ${pts.map(p=>`<div class="kv"><span>${DN[p.d.getDay()]} ${fD(p.k)} <span class="muted">(${p.count} trx · ${p.cups} ${BIZ[CUR].unit})</span></span><b>${rp(p.omzet)}</b></div>`).join('')}</details></div>`;
+}
+window.tip7=i=>{
+  const el=$('#tip7'); if(!el) return;
+  document.querySelectorAll('.b7').forEach(g=>g.classList.toggle('on', +g.dataset.i===i));
+  if(i<0){ el.innerHTML='Ketuk batang untuk melihat angkanya'; return; }
+  const p=window.__W7[i];
+  el.innerHTML=`<b>${DN[p.d.getDay()]} ${fD(p.k)}</b> · ${rp(p.omzet)} · ${p.count} trx · ${p.cups} ${window.__W7U}`;
+};
+
+/* ---------- daftar pembatalan ---------- */
+function voidList(daily){
+  return daily.flatMap(d=>(d.voids||[]).map(v=>({...v, outlet:d.outlet}))).sort((a,b)=>(b.voidTs||b.ts)-(a.voidTs||a.ts));
+}
+function voidsCard(daily){
+  const n=daily.reduce((a,d)=>a+(d.voided||0),0), list=voidList(daily);
+  if(!n && !list.length) return `<div class="card"><h3>Pembatalan</h3><p class="muted small">Tidak ada transaksi yang dibatalkan.</p></div>`;
+  const sum=list.reduce((a,v)=>a+(v.total||0),0), by={};
+  list.forEach(v=>{ const x=(by[v.voidBy] ||= {n:0,sum:0}); x.n++; x.sum+=v.total||0; });
+  const miss=Math.max(0, n-list.length);
+  return `<div class="card"><div class="outhead"><h3 style="margin:0;flex:1">Pembatalan</h3><span class="small muted">${n} transaksi${list.length?` · ${rp(sum)}`:''}</span></div>
+    ${Object.keys(by).length?`<div class="small" style="margin-bottom:6px">Dibatalkan oleh: ${Object.entries(by).sort((a,b)=>b[1].n-a[1].n).map(([k,v])=>`<b>${esc(k)}</b> ${v.n}× (${rp(v.sum)})`).join(' · ')}</div>`:''}
+    ${list.slice(0,30).map(v=>`<div class="kv"><span><b>${rp(v.total)}</b> <span class="pill out">${esc(v.method||'-')}</span> <span class="muted small">${esc(v.outlet)}</span>
+        <div class="small">${esc(v.items||'-')}</div>
+        <div class="small muted">Dijual ${esc(v.employee)} ${fDT(v.ts)} · dibatalkan oleh <b style="color:var(--ink)">${esc(v.voidBy)}</b>${v.voidTs?' '+fDT(v.voidTs):''}</div></span></div>`).join('')}
+    ${list.length>30?`<p class="small muted">+${list.length-30} lainnya, lihat lengkapnya di export Excel.</p>`:''}
+    ${miss?`<p class="small muted" style="margin:6px 0 0">${miss} pembatalan belum ada rinciannya (dari HP yang belum memakai versi terbaru). Rincian muncul setelah HP itu dibuka saat online.</p>`:''}</div>`;
+}
+
+/* ---------- export Excel ---------- */
+let XL=null;
+function loadXlsx(){
+  if(window.XLSX) return Promise.resolve(window.XLSX);
+  return XL ||= new Promise((ok,no)=>{ const s=document.createElement('script'); s.src='xlsx.mini.min.js'; s.onload=()=>ok(window.XLSX); s.onerror=()=>{ XL=null; no(new Error('Gagal memuat modul Excel, cek internet')); }; document.head.appendChild(s); });
+}
+const EXP_MODES=[['today','Hari ini'],['yest','Kemarin'],['7d','7 hari'],['month','Bulan ini'],['lastmonth','Bulan lalu'],['custom','Pilih tanggal']];
+let EXP_MODE='month';
+window.openExport=()=>{
+  const [a,b]=range('month');
+  sheet(shead(`📥 Export Excel · ${esc(BIZ[CUR].name)}`)+`
+    <p class="small muted" style="margin-top:0">Pilih periode. File Excel (.xlsx) berisi ringkasan per hari & outlet, menu terjual, per karyawan, pengeluaran, pembatalan, bahan terpakai, dan stok sekarang.</p>
+    <div class="seg" id="exSeg">${EXP_MODES.map(([k,l])=>`<button data-m="${k}" class="${EXP_MODE===k?'on':''}" onclick="exMode('${k}')">${l}</button>`).join('')}</div>
+    <div id="exCustom" style="display:${EXP_MODE==='custom'?'grid':'none'};grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px">
+      <label class="small">Dari<input class="inp" type="date" id="exA" value="${a}"></label>
+      <label class="small">Sampai<input class="inp" type="date" id="exB" value="${b}"></label></div>
+    <label class="small" style="display:flex;gap:8px;align-items:center;margin-bottom:12px"><input type="checkbox" id="exTx" checked style="width:18px;height:18px"> Sertakan rincian setiap transaksi</label>
+    <button class="btn pri blk" id="exGo" onclick="doExport()">Unduh Excel</button>`);
+};
+window.exMode=m=>{ EXP_MODE=m; document.querySelectorAll('#exSeg button').forEach(x=>x.classList.toggle('on',x.dataset.m===m)); $('#exCustom').style.display=m==='custom'?'grid':'none'; };
+const xlSerial=ts=>{ const d=new Date(ts); return (Date.UTC(d.getFullYear(),d.getMonth(),d.getDate(),d.getHours(),d.getMinutes(),d.getSeconds())-Date.UTC(1899,11,30))/86400000; };
+const keySerial=k=>{ const [y,m,d]=k.split('-').map(Number); return (Date.UTC(y,m-1,d)-Date.UTC(1899,11,30))/86400000; };
+const FMT={money:'"Rp" #,##0', date:'dd/mm/yyyy', time:'hh:mm', int:'0'};
+function xlSheet(X, head, rows, types, widths){
+  const ws=X.utils.aoa_to_sheet([head, ...rows]);
+  rows.forEach((row,r)=>row.forEach((v,c)=>{ const t=types[c], cell=ws[X.utils.encode_cell({r:r+1,c})]; if(cell && t && FMT[t] && typeof v==='number') cell.z=FMT[t]; }));
+  ws['!cols']=(widths||head.map(h=>Math.max(10,String(h).length+2))).map(w=>({wch:w}));
+  return ws;
+}
+window.doExport=async()=>{
+  const btn=$('#exGo'); let a,b;
+  if(EXP_MODE==='custom'){ a=$('#exA').value; b=$('#exB').value; if(!a||!b||a>b){ toast('Tanggal belum benar'); return; } }
+  else [a,b]=range(EXP_MODE);
+  const withTx=$('#exTx').checked, B=BIZ[CUR], U=B.unit==='cup'?'Cup':'Porsi';
+  btn.disabled=true; btn.textContent='Menyiapkan file…';
+  try{
+    const X=await loadXlsx();
+    const daily=(await dailyFor(CUR,[a,b])).map(d=>({...d, outlet:alias(CUR,d.outlet)}));
+    let txs=[];
+    if(withTx){
+      const ta=new Date(a+'T00:00:00').getTime(), tb=new Date(b+'T00:00:00').getTime()+86400000;
+      const s=await getDocs(query(collection(db,'biz',CUR,'tx'), where('ts','>=',ta), where('ts','<',tb)));
+      txs=s.docs.map(d=>({...d.data(), id:d.id, outlet:alias(CUR,d.data().outlet)})).sort((x,y)=>x.ts-y.ts);
+    }
+    const r=combine(daily), voids=voidList(daily).reverse(), vmap=Object.fromEntries(voids.map(v=>[v.id,v]));
+    const wb=X.utils.book_new(), add=(ws,n)=>X.utils.book_append_sheet(wb,ws,n);
+    // 1. Ringkasan per hari & outlet (beberapa HP di outlet yang sama digabung)
+    const g={};
+    daily.forEach(d=>{ const k=d.date+'|'+d.outlet, x=(g[k] ||= {date:d.date, outlet:d.outlet, count:0, cups:0, omzet:0, m:{}, exp:0, voided:0});
+      x.count+=d.count||0; x.cups+=d.cups||0; x.omzet+=d.omzet||0; x.exp+=d.expense||0; x.voided+=d.voided||0;
+      Object.entries(d.byMethod||{}).forEach(([m,v])=>{ x.m[m]=(x.m[m]||0)+(v.sum||0); }); });
+    const rows=Object.values(g).sort((p,q)=>p.date.localeCompare(q.date)||p.outlet.localeCompare(q.outlet))
+      .map(x=>[keySerial(x.date), x.outlet, x.count, x.cups, x.omzet, x.m.Tunai||0, x.m.QRIS||0, x.m.Transfer||0, x.exp, x.omzet-x.exp, (x.m.Tunai||0)-x.exp, x.voided]);
+    const sumc=c=>rows.reduce((s,row)=>s+row[c],0);
+    if(rows.length) rows.push(['TOTAL','',...[2,3,4,5,6,7,8,9,10,11].map(sumc)]);
+    add(xlSheet(X,['Tanggal','Outlet','Transaksi',`${U} terjual`,'Omzet','Tunai','QRIS','Transfer','Pengeluaran','Pendapatan bersih','Tunai di laci','Dibatalkan'],
+      rows, ['date','','int','int','money','money','money','money','money','money','money','int'], [12,18,10,12,14,14,14,14,14,16,14,11]), 'Ringkasan');
+    // 2. Transaksi
+    if(withTx) add(xlSheet(X,['Tanggal','Jam','Outlet','Kasir','Pesanan',`Jumlah ${U.toLowerCase()}`,'Total','Metode','Dibayar','Kembalian','Status','Dibatalkan oleh','Jam batal'],
+      txs.map(t=>{ const v=vmap[t.id]; return [Math.floor(xlSerial(t.ts)), xlSerial(t.ts)%1, t.outlet||'-', t.employee||'-',
+        (t.items||[]).map(i=>`${i.qty}× ${i.name}${i.note?` (${i.note})`:''}`).join(', '), t.cups||0, t.total||0, t.method||'-', t.paid||0, t.change||0,
+        t.voided?'Dibatalkan':'Sah', t.voided?(v?.voidBy||'-'):'', t.voided&&t.voidTs?xlSerial(t.voidTs)%1:'']; }),
+      ['date','time','','','','int','money','','money','money','','','time'], [12,7,18,12,42,10,13,10,13,12,11,15,10]), 'Transaksi');
+    // 3. Menu terjual, 4. per karyawan
+    add(xlSheet(X,['Menu',`${U} terjual`,'Omzet'], Object.entries(r.items).sort((p,q)=>q[1].qty-p[1].qty).map(([n,v])=>[n,v.qty,v.sum]), ['','int','money'], [26,12,14]), 'Menu terjual');
+    add(xlSheet(X,['Karyawan','Transaksi',`${U} terjual`,'Omzet'], Object.entries(r.emps).sort((p,q)=>q[1].sum-p[1].sum).map(([n,v])=>[n,v.n,v.cups,v.sum]), ['','int','int','money'], [16,10,12,14]), 'Per karyawan');
+    // 5. Pengeluaran
+    const ex=r.exps.map(e=>[Math.floor(xlSerial(e.ts)), xlSerial(e.ts)%1, e.outlet||'-', e.employee||'-', e.desc||'-', e.amount||0]);
+    if(ex.length) ex.push(['TOTAL','','','','',r.expense]);
+    add(xlSheet(X,['Tanggal','Jam','Outlet','Karyawan','Keterangan','Jumlah'], ex, ['date','time','','','','money'], [12,7,18,12,30,14]), 'Pengeluaran');
+    // 6. Pembatalan
+    add(xlSheet(X,['Tanggal','Jam jual','Outlet','Pesanan','Total','Metode','Kasir','Dibatalkan oleh','Jam batal'],
+      voids.map(v=>[Math.floor(xlSerial(v.ts)), xlSerial(v.ts)%1, v.outlet||'-', v.items||'-', v.total||0, v.method||'-', v.employee||'-', v.voidBy||'-', v.voidTs?xlSerial(v.voidTs)%1:'']),
+      ['date','time','','','money','','','','time'], [12,9,18,36,13,10,12,15,10]), 'Pembatalan');
+    // 7. Bahan terpakai, 8. stok sekarang
+    add(xlSheet(X,['Bahan','Terpakai','Satuan'], B.items.filter(([id])=>r.use[id]).map(([id,n,u])=>[n,r.use[id],u]), ['','int',''], [20,10,10]), 'Bahan terpakai');
+    add(xlSheet(X,['Outlet','Bahan','Sisa','Satuan','Status'], (DATA[CUR]?.stocks||[]).flatMap(s=>(s.items||[]).map(i=>[s.outlet, i.name, i.qty, i.unit, i.qty<=0?'Habis':i.qty<=i.low?'Menipis':'Aman'])),
+      ['','','int','',''], [18,20,8,10,10]), 'Stok sekarang');
+    const nm=`${B.name.replace(/\s+/g,'-')}_${a}${a===b?'':'_sd_'+b}.xlsx`;
+    X.writeFile(wb, nm);
+    closeSheet(); toast('File Excel diunduh: '+nm, 3500);
+  }catch(e){ console.warn(e); btn.disabled=false; btn.textContent='Coba lagi'; toast('Gagal export: '+(e.code||e.message||e)); }
+};
+
 /* ---------- tampilan ---------- */
 function render(){
   const D=DATA[CUR]; if(!D) return;
@@ -216,7 +360,9 @@ function render(){
     <div class="seg">${modes.map(([k,l])=>`<button class="${MODE===k?'on':''}" onclick="setMode('${k}')">${l}</button>`).join('')}
       <button onclick="load()" title="Muat ulang">↻</button></div>
     <p class="small muted" style="margin:-4px 0 10px">${D.rg[0]===D.rg[1]?fD(D.rg[0]):fD(D.rg[0])+' s/d '+fD(D.rg[1])} · diperbarui ${fDT(LAST)} · gabungan kedua usaha: <b>${rp(r.omzet+ro.omzet)}</b></p>
-    <button class="btn blk" style="margin-bottom:10px" onclick="openEditor()">⚙️ Menu, harga & outlet ${esc(B.name)}</button>
+    <div style="display:grid;grid-template-columns:1fr auto;gap:8px;margin-bottom:10px">
+      <button class="btn" onclick="openEditor()">⚙️ Menu, harga & outlet ${esc(B.name)}</button>
+      <button class="btn pri" onclick="openExport()">📥 Export Excel</button></div>
     <div class="stats">
       <div class="stat big"><span>Omzet ${esc(B.name)}</span><b>${rp(r.omzet)}</b></div>
       <div class="stat"><span>Transaksi</span><b>${r.count}</b></div>
@@ -226,6 +372,7 @@ function render(){
       <div class="stat"><span>Tunai di laci</span><b>${rp(r.cashNet)}</b></div>
       <div class="stat"><span>Dibatalkan</span><b>${r.voided}</b></div>
     </div>
+    ${chart7(D.week||[])}
     <div class="card"><h3>Per outlet</h3>
       ${outlets.length?outlets.map(([n,o])=>`<div class="kv"><span><b>${esc(n)}</b>${(D.cfg?.outlets||[]).includes(n)?'':' <span class="pill low">outlet lain</span>'}<div class="small muted">${o.count} trx · ${o.cups} ${U} · tunai di laci ${rp(o.cash-o.expense)} · sinkron ${ago(o.updatedAt)}</div></span><b>${rp(o.omzet)}</b></div>`).join(''):'<p class="muted small">Belum ada penjualan yang tersinkron di periode ini.</p>'}
     </div>
@@ -233,6 +380,7 @@ function render(){
       <div class="card"><h3>Per metode bayar</h3>${Object.entries(r.byMethod).map(([m,v])=>`<div class="kv"><span>${m} <span class="muted small">(${v.n})</span></span><b>${rp(v.sum)}</b></div>`).join('')}</div>
       <div class="card"><h3>Pengeluaran</h3>${r.exps.length?r.exps.map(e=>`<div class="kv"><span>${esc(e.desc)} <span class="muted small">${esc(e.outlet)} · ${fDT(e.ts)}</span></span><b>${rp(e.amount)}</b></div>`).join(''):'<p class="muted small">Tidak ada pengeluaran.</p>'}</div>
     </div>
+    ${voidsCard(D.daily)}
     <div class="card"><h3>Menu terlaris</h3>
       ${items.length?items.slice(0,12).map(([n,v],i)=>`<div style="padding:6px 0"><div style="display:flex;gap:8px"><span style="flex:1">${i+1}. ${esc(n)}</span><span class="small muted">${rp(v.sum)}</span><b style="min-width:62px;text-align:right">${v.qty} ${U}</b></div><div class="bar"><i style="width:${v.qty/maxQ*100}%"></i></div></div>`).join(''):'<p class="muted small">Belum ada penjualan.</p>'}
     </div>
