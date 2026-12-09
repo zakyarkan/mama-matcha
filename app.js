@@ -13,6 +13,8 @@ const MENU_UPDATES = {
   2: {after:'Pistachio Matcha', items:[['Pure Matcha',10000],['Chocolate',10000],['Strawberry',10000],['Taro',10000],['Red Velvet',10000]]}
 };
 const METHODS = ['Tunai','QRIS','Transfer'];
+// Daftar karyawan bawaan (bisa diubah owner di Dashboard Owner)
+const DEFAULT_EMPLOYEES = ['Lanang','Radit','Gufron','Indah'];
 // Nomor WA tujuan laporan untuk semua HP. Bisa ditimpa per HP lewat Pengaturan.
 const DEFAULT_OWNER_WA = '088297788683';
 
@@ -23,7 +25,7 @@ function save(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)); return tru
 function defaultSettings(){
   return {
     version:1, businessName:'Mamamatcha', pin:'2903', ownerWa:DEFAULT_OWNER_WA,
-    outlets:['Outlet Parakan'], deviceOutlet:'',
+    outlets:['Outlet Parakan', 'Outlet Alun-alun'], deviceOutlet:'', employees:[...DEFAULT_EMPLOYEES],
     menu: DEFAULT_MENU.map(([name,price],i)=>({id:'m'+(i+1), name, price, active:true})),
     menuUpdatedAt: Date.now(), menuRev: MENU_REV,
     notes:['Less sugar','Less ice','No ice']
@@ -168,30 +170,44 @@ function renderHeader(){
   $('#cupCount').textContent = TX.filter(t=>!t.voided && t.ts>=t0).reduce((a,t)=>a+t.cups,0);
 }
 
+// Layar awal: pilih nama (dari daftar karyawan) + pilih outlet (atau "Outlet lain" untuk event, diketik).
+// Pertama kali buka di hari baru: tidak ada yang terpilih, karyawan wajib memilih keduanya.
+let PICK={name:'', outlet:'', other:false};
 function pickEmployee(closable){
-  const outs=S.outlets||[];
-  const cur = outletValid() ? S.deviceOutlet : (outs.length===1 ? outs[0] : '');
-  sheet(shead('Siapa yang jaga?', closable)+`<p class="muted small" style="margin-top:0">Ketik namamu dan pilih outlet tempatmu jaga. Setiap transaksi akan tercatat atas nama & outlet ini.</p>
-    <form onsubmit="event.preventDefault();setEmployee()">
-      <label class="field"><span>Nama</span>
-        <input class="inp" id="empInput" placeholder="Nama karyawan" autocomplete="off" autocapitalize="words" maxlength="30" value="${closable?esc(SESSION.employee):''}"></label>
-      <label class="field"><span>Outlet</span>
-        <select class="inp" id="empOutlet">${cur?'':'<option value="">— pilih outlet —</option>'}${outs.map(o=>`<option ${o===cur?'selected':''}>${esc(o)}</option>`).join('')}</select></label>
-      <button class="btn pri blk" type="submit">Mulai jaga</button>
-    </form>`, {locked:!closable});
-  setTimeout(()=>{ const el=$('#empInput'); if(el){ el.focus(); el.select(); } },150);
+  const emps = (S.employees&&S.employees.length) ? S.employees : DEFAULT_EMPLOYEES;
+  const curOther = !!S.deviceOutlet && !S.outlets.includes(S.deviceOutlet);
+  // dibuka dari header (ganti orang di tengah hari): pilihan sekarang sudah terisi; selain itu wajib memilih dari awal
+  PICK = closable ? {name:SESSION.employee||'', outlet:curOther?'':S.deviceOutlet, other:curOther} : {name:'', outlet:'', other:false};
+  sheet(shead('Siapa yang jaga?', closable)+`<p class="muted small" style="margin-top:0">Pilih namamu dan outlet tempatmu jaga hari ini.</p>
+    <div class="plabel">Nama</div>
+    <div class="pick" id="pkName">${emps.map((e,i)=>`<button type="button" data-i="${i}" class="${PICK.name===e?'on':''}" onclick="pickName(${i})">${esc(e)}</button>`).join('')}</div>
+    <div class="plabel">Outlet</div>
+    <div class="pick" id="pkOut">${S.outlets.map((o,i)=>`<button type="button" class="${!PICK.other&&PICK.outlet===o?'on':''}" onclick="pickOut(${i})">📍 ${esc(o)}</button>`).join('')}
+      <button type="button" id="pkOther" class="${PICK.other?'on':''}" onclick="pickOut(-1)">✏️ Outlet lain</button></div>
+    <input class="inp ${PICK.other?'':'hidden'}" id="pkOtherName" maxlength="40" placeholder="Ketik nama outlet / event" value="${PICK.other?esc(S.deviceOutlet):''}" style="margin-top:8px">
+    <button class="btn pri blk" style="margin-top:14px" onclick="setEmployee()">Mulai jaga</button>`, {locked:!closable});
+}
+function pickName(i){ const emps=(S.employees&&S.employees.length)?S.employees:DEFAULT_EMPLOYEES; PICK.name=emps[i];
+  document.querySelectorAll('#pkName button').forEach(b=>b.classList.toggle('on', +b.dataset.i===i)); }
+function pickOut(i){
+  PICK.other = i<0; PICK.outlet = i<0 ? '' : S.outlets[i];
+  document.querySelectorAll('#pkOut button').forEach((b,j)=>b.classList.toggle('on', i<0 ? b.id==='pkOther' : j===i));
+  const el=$('#pkOtherName'); el.classList.toggle('hidden', i>=0); if(i<0) setTimeout(()=>el.focus(),50);
 }
 // Rapikan nama supaya "andi", "ANDI " dan "Andi" tercatat sebagai orang yang sama di laporan
 function cleanName(n){ return String(n||'').replace(/\s+/g,' ').trim().toLowerCase().replace(/(^|\s)\S/g, c=>c.toUpperCase()); }
 function setEmployee(){
-  const n=cleanName($('#empInput').value), o=($('#empOutlet')||{}).value||'';
-  if(n.length<2){ toast('Ketik nama karyawan dulu'); $('#empInput').focus(); return; }
-  if(!o){ toast('Pilih outlet dulu'); $('#empOutlet').focus(); return; }
-  if(o!==S.deviceOutlet) setOutlet(o, true);
-  SESSION.employee=n; save(K.session,SESSION); closeSheet(); render(); toast('Halo, '+n+' 👋 · '+S.deviceOutlet);
+  const n=PICK.name;
+  const o=PICK.other ? $('#pkOtherName').value.replace(/\s+/g,' ').trim() : PICK.outlet;
+  if(!n){ toast('Pilih namamu dulu'); return; }
+  if(!o){ toast(PICK.other?'Ketik nama outlet / event':'Pilih outlet dulu'); if(PICK.other) $('#pkOtherName').focus(); return; }
+  if(PICK.other && o.length<3){ toast('Nama outlet terlalu pendek'); return; }
+  if(PICK.other){ S.otherOutlet=o; }
+  if(o!==S.deviceOutlet) setOutlet(o, true); else save(K.settings,S);
+  SESSION.employee=n; SESSION.loginDay=dayKey(Date.now()); save(K.session,SESSION);
+  closeSheet(); render(); toast('Halo, '+n+' 👋 · '+S.deviceOutlet);
   checkPendingSusu();
 }
-
 /* ================= ROUTER ================= */
 let VIEW='kasir';
 function go(v){ VIEW=v; window.scrollTo(0,0); render(); }
@@ -953,7 +969,7 @@ const pushStockLog = (l, dayTs) => syncPushMany([logItem(l), stockItemDoc(), ...
 const pushStock = () => syncPushMany([stockItemDoc()]);
 
 // Menu & pengaturan bersama: hanya HP yang login owner yang boleh mengirim
-function configDoc(){ return clean({businessName:S.businessName, menu:S.menu, notes:S.notes, outlets:S.outlets, ownerWa:S.ownerWa, pin:S.pin, perPorsi:S.perPorsi, updatedAt:Date.now()}); }
+function configDoc(){ return clean({businessName:S.businessName, menu:S.menu, notes:S.notes, outlets:S.outlets, employees:S.employees, ownerWa:S.ownerWa, pin:S.pin, perPorsi:S.perPorsi, updatedAt:Date.now()}); }
 function pushConfig(){ const c=configDoc(); S.cfgAt=c.updatedAt; save(K.settings,S); syncPush(bizPath('meta','config'), c); }
 const isOwnerDevice = () => !!(window.SYNC && window.SYNC.isOwner());
 function maybePushConfig(){ if(isOwnerDevice()) pushConfig(); }
@@ -962,7 +978,7 @@ function maybePushConfig(){ if(isOwnerDevice()) pushConfig(); }
 const canEditGlobal = () => !localStorage.getItem(PFX+'sync_init');
 function applyConfig(cfg){
   if(!cfg || !cfg.updatedAt || cfg.updatedAt <= (S.cfgAt||0)) return;
-  ['businessName','menu','notes','outlets','ownerWa','pin','perPorsi'].forEach(k=>{ if(cfg[k]!==undefined) S[k]=cfg[k]; });
+  ['businessName','menu','notes','outlets','employees','ownerWa','pin','perPorsi'].forEach(k=>{ if(cfg[k]!==undefined) S[k]=cfg[k]; });
   S.cfgAt=cfg.updatedAt; S.menuUpdatedAt=cfg.updatedAt;
   if(typeof ensureRecipes==='function') ensureRecipes();
   save(K.settings,S);
@@ -1082,7 +1098,7 @@ window.addEventListener('online', renderSyncBadge); window.addEventListener('off
 /* ================= MULAI RESMI & PILIH OUTLET ================= */
 // Semua data sebelum waktu ini adalah uji coba dan dihapus sekali (di HP ini & di server lewat Dashboard Owner)
 const RESET_AT = 1796806067776;
-const OFFICIAL_OUTLETS = ['Outlet Parakan'];
+const OFFICIAL_OUTLETS = ['Outlet Parakan', 'Outlet Alun-alun'];
 function officialReset(){
   try{ if(+localStorage.getItem(PFX+'reset_at')===RESET_AT) return; }catch(e){ return; }
   TX=TX.filter(t=>t.ts>=RESET_AT); EXP=EXP.filter(e=>e.ts>=RESET_AT); SHIFTS=SHIFTS.filter(x=>(x.end||0)>=RESET_AT);
@@ -1106,13 +1122,11 @@ function officialReset(){
   saveAll();
   try{ localStorage.setItem(PFX+'reset_at', String(RESET_AT)); }catch(e){}
 }
-const outletValid = () => !!S.deviceOutlet && S.outlets.includes(S.deviceOutlet);
+const outletValid = () => !!S.deviceOutlet && (S.outlets.includes(S.deviceOutlet) || S.deviceOutlet===S.otherOutlet);
 // Karyawan memilih outletnya sendiri (tanpa PIN). Kalau hanya ada 1 outlet, langsung dipilihkan.
 function ensureOutlet(){
   if(outletValid()) return false;
-  if(S.outlets.length===1){ setOutlet(S.outlets[0], true); return false; }
-  sheet(shead('Kamu jaga di outlet mana?', false)+`<p class="small muted" style="margin-top:0">Pilih sekali saja. Semua penjualan dari HP ini akan tercatat di outlet ini.</p>
-    ${S.outlets.map((o,i)=>`<button class="list-btn" onclick="setOutlet(S.outlets[${i}])">📍 ${esc(o)}</button>`).join('')}`, {locked:true});
+  pickEmployee(false);   // outlet HP ini sudah tidak ada di daftar: pilih ulang nama & outlet
   return true;
 }
 function setOutlet(o, silent){
@@ -1122,12 +1136,31 @@ function setOutlet(o, silent){
   if(!silent){ closeSheet(); toast('Outlet HP ini: '+o); render(); if(!SESSION.employee) pickEmployee(false); }
 }
 
+// "Outlet 1" (nama sementara sebelum mulai resmi) = outlet resmi pertama. Dipindahkan sekali, ringkasan dihitung ulang.
+function migrateOutlet1(){
+  try{ if(localStorage.getItem(PFX+'mig_o1')) return; }catch(e){ return; }
+  const OLD='Outlet 1', NEW=OFFICIAL_OUTLETS[0], days=new Set();
+  [...TX, ...EXP].forEach(x=>{ if(x.outlet===OLD){ x.outlet=NEW; days.add(sod(x.ts)); } });
+  const sh=SHIFTS.filter(x=>x.outlet===OLD); sh.forEach(x=>{ x.outlet=NEW; });
+  if(S.deviceOutlet===OLD) S.deviceOutlet=NEW;
+  if(!Array.isArray(S.employees) || !S.employees.length || S.employees.includes('Karyawan 1')) S.employees=[...DEFAULT_EMPLOYEES];
+  saveAll();
+  const items=[]; days.forEach(d=>{ items.push(dayItem(d,OLD), dayItem(d,NEW)); }); // ringkasan lama jadi 0, ringkasan resmi berisi semuanya
+  sh.forEach(x=>items.push(shiftItem(x)));
+  items.push(stockItemDoc());
+  syncPushMany(items);
+  if(window.SYNC) SYNC.resubscribe();
+  try{ localStorage.setItem(PFX+'mig_o1','1'); }catch(e){}
+}
+
 /* ================= START ================= */
 officialReset();
+migrateOutlet1();
 autoCloseShift();
 render();
 setInterval(checkNewDay, 30000);
 document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible') checkNewDay(); });
+if(SESSION.employee && SESSION.loginDay!==dayKey(Date.now())){ SESSION.employee=''; save(K.session,SESSION); render(); }
 if(!SESSION.employee) pickEmployee(false); else if(!ensureOutlet()) checkPendingSusu();
 if('serviceWorker' in navigator && location.protocol.startsWith('http')){
   window.addEventListener('load', ()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));

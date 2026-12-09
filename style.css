@@ -139,3 +139,9 @@ nav button.on{color:var(--g7);font-weight:700}
 .rgrid .inp{padding:6px 2px;font-size:14px;text-align:center}
 .rhead span{font-size:10px;color:var(--muted);text-align:center;font-weight:600}
 nav button{font-size:11px}
+
+/* layar awal: pilih nama & outlet */
+.plabel{font-size:13px;color:var(--muted);margin:12px 0 6px;font-weight:600}
+.pick{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.pick button{padding:13px 8px;border-radius:12px;border:1.5px solid var(--line);background:#fff;font-weight:700;font-size:15px}
+.pick button.on{border-color:var(--g7);background:var(--g1);color:var(--g8)}
