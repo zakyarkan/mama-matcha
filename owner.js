@@ -3,7 +3,7 @@
    serta bisa mengirim stok ke outlet dari jarak jauh. */
 import {
   initializeApp, getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signOut,
-  getFirestore, doc, collection, setDoc, getDoc, getDocs, query, where, orderBy, limit
+  getFirestore, doc, collection, setDoc, getDoc, getDocs, writeBatch, query, where, orderBy, limit
 } from './firebase.js';
 
 const app = initializeApp({
@@ -95,7 +95,10 @@ window.load=async function load(){
       getDocs(query(collection(db,'biz',CUR,'shifts'), orderBy('end','desc'), limit(10))),
       getDoc(doc(db,'biz',CUR,'meta','config'))
     ]);
-    DATA[CUR]={daily, dailyOther, stocks:stockSnap.docs.map(d=>d.data()), shifts:shiftSnap.docs.map(d=>({...d.data(), id:d.id})), cfg:cfgSnap.exists()?cfgSnap.data():null, rg};
+    // satu outlet bisa punya beberapa dokumen stok (per HP): tampilkan yang paling baru per outlet
+    const latest={}; stockSnap.docs.map(d=>d.data()).forEach(x=>{ const k=x.outlet; if(!latest[k] || (x.updatedAt||0)>(latest[k].updatedAt||0)) latest[k]=x; });
+    const allStocks=stockSnap.docs.map(d=>d.data());
+    DATA[CUR]={daily, dailyOther, stocks:Object.values(latest), allStocks, shifts:shiftSnap.docs.map(d=>({...d.data(), id:d.id})), cfg:cfgSnap.exists()?cfgSnap.data():null, rg};
     LAST=Date.now(); render();
   }catch(e){
     console.warn(e);
@@ -163,6 +166,7 @@ function render(){
     </div>
     <h3 style="margin:18px 0 8px">Stok tiap outlet <span class="small muted" style="font-weight:400">(posisi terakhir yang tersinkron)</span></h3>
     ${outNames.length?outNames.map(n=>stockCard(n, D.stocks.find(s=>s.outlet===n))).join(''):'<p class="muted small">Belum ada outlet yang tersinkron. Buka aplikasi kasir di HP outlet saat online.</p>'}
+    ${devicesHtml(D)}
     <h3 style="margin:18px 0 8px">Shift terakhir</h3>
     <div class="card">${D.shifts.length?D.shifts.map(x=>`<div class="kv" style="cursor:pointer" onclick="showShift('${x.id}')"><span>${fDT(x.end)} · <b>${esc(x.outlet)}</b><div class="small muted">${esc(x.employee||'-')}${x.auto?' · otomatis':''}</div></span><b>${rp(x.omzet)}</b></div>`).join(''):'<p class="muted small">Belum ada shift yang tersinkron.</p>'}</div>`;
 }
@@ -178,6 +182,36 @@ function stockCard(name, s){
       <button class="btn sm" style="flex:1" onclick="stockForm('${esc(key)}','${esc(name)}','set',${s&&s.init?1:0})">${s&&s.init?'Koreksi stok':'Isi stok awal'}</button>
     </div></div>`;
 }
+/* ---------- perangkat (HP) yang mengirim data ---------- */
+function devicesHtml(D){
+  const dev={};
+  D.daily.forEach(d=>{ const x=(dev[d.deviceId] ||= {outlet:d.outlet, omzet:0, cups:0, updatedAt:0}); x.omzet+=d.omzet||0; x.cups+=d.cups||0; x.updatedAt=Math.max(x.updatedAt,d.updatedAt||0); x.outlet=d.outlet; });
+  (D.allStocks||D.stocks).forEach(s=>{ const x=(dev[s.deviceId] ||= {outlet:s.outlet, omzet:0, cups:0, updatedAt:0}); x.updatedAt=Math.max(x.updatedAt,s.updatedAt||0); });
+  const list=Object.entries(dev).filter(([id])=>id && id!=='undefined');
+  if(!list.length) return '';
+  return `<h3 style="margin:18px 0 8px">Perangkat (HP) yang mengirim data</h3>
+    <div class="card"><p class="small muted" style="margin:0 0 6px">Kode HP sama dengan yang tertulis di Pengaturan → Sinkron online di tiap HP. Kalau ada HP uji coba, hapus datanya di sini.</p>
+    ${list.map(([id,x])=>`<div class="kv"><span><b>${esc(x.outlet||'-')}</b> · HP …${esc(id.slice(-5))}<div class="small muted">${rp(x.omzet)} · ${x.cups} ${BIZ[CUR].unit} (periode ini) · sinkron ${ago(x.updatedAt)}</div></span>
+      <button class="btn sm" style="color:var(--red);background:#fbe9ec" onclick="askDeleteDevice('${esc(id)}','${esc(x.outlet||'-')}')">Hapus data</button></div>`).join('')}</div>`;
+}
+window.askDeleteDevice=(id,outlet)=>{
+  sheet(shead('Hapus data perangkat?')+`<p>Semua data dari <b>HP …${esc(id.slice(-5))}</b> (${esc(outlet)}) di <b>${esc(BIZ[CUR].name)}</b> akan dihapus dari server: transaksi, pengeluaran, shift, riwayat stok, ringkasan harian, dan posisi stok yang dikirim HP ini.</p>
+    <p class="small muted">Data di HP itu sendiri tidak terhapus. Gunakan ini untuk data uji coba. Kalau HP itu masih dipakai berjualan, tandai dulu sebagai "HP owner / uji coba" di Pengaturan HP tersebut supaya datanya tidak terkirim lagi.</p>
+    <button class="btn blk" style="background:#c0354a;color:#fff" id="delGo">Ya, hapus data HP ini</button>`);
+  $('#delGo').onclick=async()=>{
+    $('#delGo').disabled=true; $('#delGo').textContent='Menghapus…';
+    let n=0;
+    try{
+      for(const col of ['tx','exp','shifts','stocklog','daily','outletStock']){
+        const snap=await getDocs(query(collection(db,'biz',CUR,col), where('deviceId','==',id)));
+        for(let i=0;i<snap.docs.length;i+=400){
+          const b=writeBatch(db); snap.docs.slice(i,i+400).forEach(d=>b.delete(d.ref||doc(db,'biz',CUR,col,d.id))); await b.commit(); n+=Math.min(400,snap.docs.length-i);
+        }
+      }
+      closeSheet(); toast(`${n} data dari HP …${id.slice(-5)} dihapus`,3500); load();
+    }catch(e){ $('#delGo').disabled=false; $('#delGo').textContent='Coba lagi'; toast('Gagal menghapus: '+(e.code||e)); }
+  };
+};
 window.setMode=m=>{ MODE=m; load(); };
 window.showShift=id=>{ const x=DATA[CUR].shifts.find(s=>s.id===id); if(!x) return; sheet(shead('Ringkasan shift')+`<pre>${esc(x.text||'(ringkasan belum lengkap — menunggu isian susu dari outlet)')}</pre>`); };
 
