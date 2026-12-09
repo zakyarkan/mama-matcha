@@ -13,7 +13,7 @@ const MENU_UPDATES = {
   2: {after:'Pistachio Matcha', items:[['Pure Matcha',10000],['Chocolate',10000],['Strawberry',10000],['Taro',10000],['Red Velvet',10000]]}
 };
 // Versi aplikasi: tampil kecil di header supaya mudah cek HP sudah memakai versi terbaru
-const APP_VERSION = 'V.1.0';
+const APP_VERSION = 'V.1.1';
 const METHODS = ['Tunai','QRIS','Transfer'];
 // Daftar karyawan bawaan (bisa diubah owner di Dashboard Owner)
 const DEFAULT_EMPLOYEES = ['Lanang','Radit','Gufron','Indah'];
@@ -1036,15 +1036,18 @@ function dayItem(ts, outlet=S.deviceOutlet){
   // hanya transaksi & pengeluaran milik outlet ini (HP bisa pindah outlet di tengah hari)
   const a=sod(ts), allTX=TX, allEXP=EXP; let r;
   TX=TX.filter(t=>(t.outlet||outlet)===outlet); EXP=EXP.filter(e=>(e.outlet||outlet)===outlet);
+  // daftar pembatalan untuk dashboard owner: apa, berapa, siapa, jam berapa
+  const voids=TX.filter(t=>t.voided && t.ts>=a && t.ts<a+DAY).map(t=>({id:t.id, ts:t.ts, voidTs:t.voidTs||0, total:t.total, method:t.method, employee:t.employee||'-', voidBy:t.voidBy||'-',
+    items:(t.items||[]).map(i=>`${i.qty}× ${i.name}`).join(', ')}));
   try{ r=summarize(a,a+DAY); } finally { TX=allTX; EXP=allEXP; }
-  const use=sumUse(r.list), key=slugKey(outlet);
+  const use={...zeroD(), ...sumUse(r.list)}, key=slugKey(outlet);   // semua bahan ditulis (0 juga) supaya angka lama di server tertimpa
   Object.entries(usageLogsBetween(a,a+DAY,outlet)).forEach(([k,v])=>{ use[k]=(use[k]||0)+v; });
   return {path:bizPath('daily',`${dayKey(a)}_${key}_${DEVICE_ID}`), data:clean({
     date:dayKey(a), outlet, outletKey:key, deviceId:DEVICE_ID, unit:UNIT_LABEL,
     omzet:r.omzet, count:r.count, cups:r.cups, voided:r.voided, byMethod:r.byMethod,
     items:r.items.map(([name,v])=>({name, qty:v.qty, sum:v.sum})),
     emps:r.emps.map(([name,v])=>({name, sum:v.sum, n:v.n, cups:v.cups})),
-    expense:r.expense, exps:r.exps.map(e=>({desc:e.desc, amount:e.amount, ts:e.ts, employee:e.employee})),
+    expense:r.expense, exps:r.exps.map(e=>({desc:e.desc, amount:e.amount, ts:e.ts, employee:e.employee})), voids,
     use, updatedAt:Date.now()})};
 }
 const pushTx    = t => syncPushMany([txItem(t), dayItem(t.ts, t.outlet||S.deviceOutlet), stockItemDoc()]);
@@ -1261,6 +1264,12 @@ function migrateShared(){
 officialReset();
 migrateOutlet1();
 migrateShared();
+(function pushVoidLists(){ // V.1.1: ringkasan harian kini membawa daftar pembatalan
+  try{ if(localStorage.getItem(PFX+'mig_v11')) return; }catch(e){ return; }
+  const days=new Map(TX.filter(t=>t.voided).map(t=>{ const o=t.outlet||S.deviceOutlet; return [sod(t.ts)+'|'+o, [sod(t.ts), o]]; }));
+  syncPushMany([...days.values()].map(([d,o])=>dayItem(d,o)));
+  try{ localStorage.setItem(PFX+'mig_v11','1'); }catch(e){}
+})();
 autoCloseShift();
 render();
 setInterval(checkNewDay, 30000);
