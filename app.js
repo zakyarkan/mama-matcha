@@ -441,17 +441,17 @@ function openCloseShift(){
   }
   const {text} = shiftText(undefined,undefined,false,SHIFT_SUSU);
   sheet(shead('Tutup Shift')+`
-    <p class="small muted" style="margin-top:0">Ringkasan sejak shift dimulai. Kirim ke WA owner, lalu tekan <b>Selesai</b> untuk memulai shift baru. Kalau lupa, shift otomatis ditutup saat ganti hari (jam 00.00).</p>
+    <p class="small muted" style="margin-top:0">Ringkasan sejak shift dimulai. Tekan <b>Kirim ke WhatsApp</b>: laporan terkirim ke owner dan shift langsung ditutup. Kalau lupa, shift otomatis ditutup saat ganti hari (jam 00.00).</p>
     <pre style="white-space:pre-wrap;background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px;font:13.5px/1.5 system-ui,sans-serif;margin:0 0 12px">${esc(text)}</pre>
     ${ownerWa()?'':'<div class="notice warn">Nomor WA owner belum diisi di Pengaturan, jadi WhatsApp akan meminta pilih kontak.</div>'}
-    <button class="btn wa blk" onclick="sendWa()">Kirim ke WhatsApp</button>
+    <button class="btn wa blk" onclick="sendWa()">Kirim ke WhatsApp & tutup shift</button>
     <div style="display:flex;gap:8px;margin-top:8px">
       <button class="btn" style="flex:1" onclick="copyShift()">Salin teks</button>
-      <button class="btn pri" style="flex:1" onclick="finishShift()">Selesai & mulai shift baru</button>
+      <button class="btn" style="flex:1" onclick="finishShift()">Tutup shift tanpa WA</button>
     </div>
     ${SHIFT_SUSU?'<button class="btn sm" style="margin-top:10px" onclick="SHIFT_SUSU=null;openCloseShift()">Ubah jumlah susu</button>':''}`);
 }
-function sendWa(){ const {text}=shiftText(undefined,undefined,false,SHIFT_SUSU); const n=waNumber(ownerWa()); window.open(`https://wa.me/${n}?text=${encodeURIComponent(text)}`,'_blank'); }
+function sendWa(){ const {text}=shiftText(undefined,undefined,false,SHIFT_SUSU); const n=waNumber(ownerWa()); window.open(`https://wa.me/${n}?text=${encodeURIComponent(text)}`,'_blank'); finishShift(); }
 function copyShift(){
   const {text}=shiftText(undefined,undefined,false,SHIFT_SUSU);
   const fallback=()=>{ const ta=document.createElement('textarea'); ta.value=text; document.body.appendChild(ta); ta.select(); try{document.execCommand('copy'); toast('Teks disalin');}catch(e){toast('Gagal menyalin');} ta.remove(); };
