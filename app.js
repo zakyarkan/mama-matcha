@@ -893,7 +893,7 @@ function syncPushMany(items){
   try{
     const q=JSON.parse(localStorage.getItem(PFX+'syncq')||'[]');
     const idx=new Map(q.map((x,i)=>[x.path,i]));
-    items.forEach(({path,data})=>{
+    items.filter(Boolean).forEach(({path,data})=>{
       const seq=Date.now()*1000+(SYNC_N++%1000);
       if(idx.has(path)){ const i=idx.get(path); q[i]={path, data:{...q[i].data, ...data}, seq}; }
       else { idx.set(path,q.length); q.push({path,data,seq}); }
@@ -909,6 +909,8 @@ const expItem   = e => ({path:bizPath('exp',e.id), data:tag(e)});
 const shiftItem = x => ({path:bizPath('shifts',x.id), data:tag(x)});
 function logItem(l){ if(!l.id) l.id=uid(); return {path:bizPath('stocklog',l.id), data:tag({...l, outlet:S.deviceOutlet})}; }
 function stockItemDoc(){
+  // HP yang belum mengisi stok (mis. HP owner) tidak mengirim stok, supaya tidak menimpa stok outlet
+  if(!STK.init) return null;
   return {path:bizPath('outletStock',outletKey()), data:clean({outlet:S.deviceOutlet, outletKey:outletKey(), deviceId:DEVICE_ID, init:!!STK.init,
     items:STOCK_ITEMS.map(x=>({id:x.id, name:x.name, unit:x.unit, qty:stockQty(x.id), low:stockLow(x.id)})), updatedAt:Date.now()})};
 }
