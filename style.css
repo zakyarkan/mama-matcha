@@ -145,3 +145,5 @@ nav button{font-size:11px}
 .pick{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .pick button{padding:13px 8px;border-radius:12px;border:1.5px solid var(--line);background:#fff;font-weight:700;font-size:15px}
 .pick button.on{border-color:var(--g7);background:var(--g1);color:var(--g8)}
+
+.ver{font-size:10.5px;font-weight:600;opacity:.6;align-self:flex-start;margin:4px 0 0 -2px;letter-spacing:.3px}
