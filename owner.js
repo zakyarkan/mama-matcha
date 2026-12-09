@@ -14,7 +14,8 @@ const app = initializeApp({
   messagingSenderId: "625136089977",
   appId: "1:625136089977:web:a3aa47dc70674ca4d00da8"
 });
-const OWNER_EMAIL = 'zakyarkant@gmail.com';
+// Daftar akun Google owner (harus sama dengan daftar di firestore.rules & sync.js)
+const OWNER_EMAILS = ['zakyarkant@gmail.com', 'uniquenunik44@gmail.com'];
 const auth = getAuth(app), db = getFirestore(app);
 
 const BIZ = {
@@ -50,9 +51,9 @@ function range(mode){
 }
 
 /* ---------- login ---------- */
-const isOwner=u=>!!(u && !u.isAnonymous && (u.email||'').toLowerCase()===OWNER_EMAIL);
+const isOwner=u=>!!(u && !u.isAnonymous && OWNER_EMAILS.includes((u.email||'').toLowerCase()));
 window.login=async()=>{
-  const p=new GoogleAuthProvider(); p.setCustomParameters({prompt:'select_account', login_hint:OWNER_EMAIL});
+  const p=new GoogleAuthProvider(); p.setCustomParameters({prompt:'select_account'});
   try{ await signInWithPopup(auth,p); }
   catch(e){ if(e && e.code==='auth/popup-blocked') return signInWithRedirect(auth,p); if(e && e.code!=='auth/popup-closed-by-user') toast('Login gagal: '+(e.code||e)); }
 };
@@ -64,7 +65,7 @@ onAuthStateChanged(auth, u=>{
   if(!isOwner(u)){
     $('#tabs').style.display='none';
     $('#main').innerHTML=`<div class="card login"><div style="font-size:42px">🔐</div><h2>Masuk sebagai owner</h2>
-      <p class="muted">Gunakan akun Google <b>${OWNER_EMAIL}</b> untuk melihat data Mamamatcha & Tahu Kocek.</p>
+      <p class="muted">Gunakan akun Google owner untuk melihat data Mamamatcha & Tahu Kocek.</p>
       ${u && !u.isAnonymous?`<p class="notice">Akun <b>${esc(u.email)}</b> bukan akun owner.</p>`:''}
       <button class="btn pri blk" onclick="login()">Masuk dengan Google</button></div>`;
     return;
