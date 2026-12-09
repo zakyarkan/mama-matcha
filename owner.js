@@ -27,7 +27,10 @@ const BIZ = {
 const METHODS=['Tunai','QRIS','Transfer'];
 // Mulai resmi: semua data sebelum waktu ini adalah uji coba dan dihapus sekali dari server
 const RESET_AT = 1796806067776;
-const OFFICIAL = { mamamatcha:['Outlet Parakan'], tahukocek:['Outlet LP'] };
+const OFFICIAL = { mamamatcha:['Outlet Parakan','Outlet Alun-alun'], tahukocek:['Outlet LP'] };
+const DEFAULT_EMP = ['Lanang','Radit','Gufron','Indah'];
+// "Outlet 1" = nama sementara sebelum mulai resmi → ditampilkan sebagai outlet resmi pertama
+const alias = (biz, o) => (o==='Outlet 1' ? OFFICIAL[biz][0] : o);
 // Menu bawaan (dipakai hanya kalau server belum punya menu)
 const POWDERS=[['matcha','Matcha'],['strawberry','Straw'],['taro','Taro'],['chocolate','Choco'],['redvelvet','R.Velvet']];
 const MM_RECIPE={'matcha og':{matcha:1},'strawberry cream matcha':{matcha:1,strawberry:1},'matcha cookies':{matcha:1},'choco matcha':{matcha:1,chocolate:1},'matcha cloud':{matcha:1},'honey matcha':{matcha:1},'coconut matcha':{matcha:1},'milk tea':{},'red velvet cloud':{matcha:1,redvelvet:1},'taro punch matcha':{matcha:1,taro:1},'pistachio matcha':{matcha:1},'pure matcha':{matcha:1},'chocolate':{chocolate:1},'strawberry':{strawberry:1},'taro':{taro:1},'red velvet':{redvelvet:1}};
@@ -129,12 +132,20 @@ async function ensureOfficial(biz){
   return nc;
 }
 
+async function ensureSetup2(biz){
+  const cs=await getDoc(doc(db,'biz',biz,'meta','config'));
+  const cfg=cs.exists()?cs.data():{};
+  if(cfg.setupRev===2) return;
+  const nc={...cfg, outlets:[...OFFICIAL[biz]], employees:(cfg.employees&&cfg.employees.length)?cfg.employees:[...DEFAULT_EMP], setupRev:2, updatedAt:Date.now()};
+  await setDoc(doc(db,'biz',biz,'meta','config'), nc);
+}
+
 window.load=async function load(){
   if(LOADING) return; LOADING=true;
   if(!DATA[CUR]) $('#main').innerHTML='<p class="empty">Memuat data…</p>';
   const rg=range(MODE), other=CUR==='mamamatcha'?'tahukocek':'mamamatcha';
   try{
-    await ensureOfficial(CUR); await ensureOfficial(other);
+    await ensureOfficial(CUR); await ensureOfficial(other); await ensureSetup2(CUR); await ensureSetup2(other);
     const [daily, dailyOther, stockSnap, shiftSnap, cfgSnap] = await Promise.all([
       dailyFor(CUR,rg), dailyFor(other,rg),
       getDocs(collection(db,'biz',CUR,'outletStock')),
@@ -142,9 +153,9 @@ window.load=async function load(){
       getDoc(doc(db,'biz',CUR,'meta','config'))
     ]);
     // satu outlet bisa punya beberapa dokumen stok (per HP): tampilkan yang paling baru per outlet
-    const latest={}; stockSnap.docs.map(d=>d.data()).forEach(x=>{ const k=x.outlet; if(!latest[k] || (x.updatedAt||0)>(latest[k].updatedAt||0)) latest[k]=x; });
+    const latest={}; stockSnap.docs.map(d=>({...d.data(), outlet:alias(CUR,d.data().outlet)})).forEach(x=>{ const k=x.outlet; if(!latest[k] || (x.updatedAt||0)>(latest[k].updatedAt||0)) latest[k]=x; });
     const allStocks=stockSnap.docs.map(d=>d.data());
-    DATA[CUR]={daily, dailyOther, stocks:Object.values(latest), allStocks, shifts:shiftSnap.docs.map(d=>({...d.data(), id:d.id})), cfg:cfgSnap.exists()?cfgSnap.data():null, rg};
+    DATA[CUR]={daily:daily.map(d=>({...d, outlet:alias(CUR,d.outlet)})), dailyOther, stocks:Object.values(latest), allStocks, shifts:shiftSnap.docs.map(d=>({...d.data(), outlet:alias(CUR,d.data().outlet), id:d.id})), cfg:cfgSnap.exists()?cfgSnap.data():null, rg};
     LAST=Date.now(); render();
   }catch(e){
     console.warn(e);
@@ -198,7 +209,7 @@ function render(){
       <div class="stat"><span>Dibatalkan</span><b>${r.voided}</b></div>
     </div>
     <div class="card"><h3>Per outlet</h3>
-      ${outlets.length?outlets.map(([n,o])=>`<div class="kv"><span><b>${esc(n)}</b><div class="small muted">${o.count} trx · ${o.cups} ${U} · tunai di laci ${rp(o.cash-o.expense)} · sinkron ${ago(o.updatedAt)}</div></span><b>${rp(o.omzet)}</b></div>`).join(''):'<p class="muted small">Belum ada penjualan yang tersinkron di periode ini.</p>'}
+      ${outlets.length?outlets.map(([n,o])=>`<div class="kv"><span><b>${esc(n)}</b>${(D.cfg?.outlets||[]).includes(n)?'':' <span class="pill low">outlet lain</span>'}<div class="small muted">${o.count} trx · ${o.cups} ${U} · tunai di laci ${rp(o.cash-o.expense)} · sinkron ${ago(o.updatedAt)}</div></span><b>${rp(o.omzet)}</b></div>`).join(''):'<p class="muted small">Belum ada penjualan yang tersinkron di periode ini.</p>'}
     </div>
     <div class="grid2">
       <div class="card"><h3>Per metode bayar</h3>${Object.entries(r.byMethod).map(([m,v])=>`<div class="kv"><span>${m} <span class="muted small">(${v.n})</span></span><b>${rp(v.sum)}</b></div>`).join('')}</div>
@@ -221,7 +232,7 @@ function stockCard(name, s){
   const B=BIZ[CUR];
   const rows = s ? s.items.map(i=>{ const st=!s.init?'':i.qty<=0?'<span class="pill out">Habis</span>':i.qty<=i.low?'<span class="pill low">Menipis</span>':''; return `<div class="kv"><span>${esc(i.name)}</span><span>${st} <b>${s.init?i.qty:'–'}</b> <span class="muted small">${esc(i.unit)}</span></span></div>`; }).join('')
                  : '<p class="muted small">HP outlet ini belum pernah mengirim data stok.</p>';
-  const key = s ? s.outletKey : slugKey(name);
+  const key = slugKey(name);
   return `<div class="card"><div class="outhead"><b>${esc(name)}</b>${s?`<span class="small muted">sinkron ${ago(s.updatedAt)}</span>`:''}</div>
     ${s && !s.init?'<p class="small" style="color:var(--red);margin:0 0 6px">Stok awal belum diisi</p>':''}${rows}
     <div style="display:flex;gap:8px;margin-top:10px">
@@ -269,7 +280,9 @@ window.openEditor=()=>{
     <p class="small muted" style="margin-top:0">Disimpan langsung ke server dan berlaku di semua HP ${esc(BIZ[CUR].name)} begitu HP itu online.</p>
     <h3 style="margin:12px 0 6px">Outlet <span class="small muted" style="font-weight:400">(satu per baris)</span></h3>
     <textarea class="inp" id="edOut" rows="3">${esc((cfg.outlets||[]).join('\n'))}</textarea>
-    <p class="small muted" style="margin:4px 0 0">Karyawan memilih sendiri outletnya di HP. Kalau nama outlet diganti, HP outlet itu akan diminta memilih ulang.</p>
+    <p class="small muted" style="margin:4px 0 0">Karyawan memilih outlet setiap hari di HP. Pilihan <b>"Outlet lain"</b> (diketik sendiri, untuk event) selalu tersedia dan tidak perlu ditulis di sini.</p>
+    <h3 style="margin:14px 0 6px">Karyawan <span class="small muted" style="font-weight:400">(satu nama per baris)</span></h3>
+    <textarea class="inp" id="edEmp" rows="4">${esc((cfg.employees||DEFAULT_EMP).join('\n'))}</textarea>
     <h3 style="margin:14px 0 6px">Menu & harga</h3>
     <div id="edMenu">${ED.menu.map((m,i)=>edRow(m,i)).join('')}</div>
     <button class="btn sm" onclick="edAdd()">+ Tambah menu</button>
@@ -301,6 +314,8 @@ async function edSave(){
   const mm=CUR==='mamamatcha', num=v=>parseInt(String(v||'').replace(/\D/g,''))||0;
   const outlets=[...new Set($('#edOut').value.split('\n').map(x=>x.trim()).filter(Boolean))];
   if(!outlets.length){ toast('Minimal 1 outlet'); return; }
+  const employees=[...new Set($('#edEmp').value.split('\n').map(x=>x.replace(/\s+/g,' ').trim()).filter(Boolean))];
+  if(!employees.length){ toast('Minimal 1 karyawan'); return; }
   const menu=[];
   for(const c of document.querySelectorAll('#edMenu .card')){
     const old=ED.menu[+c.dataset.i]||{}, name=c.querySelector('.e-nm').value.trim(), price=num(c.querySelector('.e-pr').value);
@@ -314,7 +329,7 @@ async function edSave(){
   if(!menu.length){ toast('Minimal 1 menu'); return; }
   const pin=$('#edPin').value.replace(/\D/g,''); if(pin.length<4||pin.length>6){ toast('PIN harus 4–6 angka'); return; }
   const cfg=DATA[CUR].cfg||{};
-  const nc={...cfg, businessName:cfg.businessName||BIZ[CUR].name, menu, outlets, pin, ownerWa:$('#edWa').value.trim(),
+  const nc={...cfg, businessName:cfg.businessName||BIZ[CUR].name, menu, outlets, employees, pin, ownerWa:$('#edWa').value.trim(),
     notes:$('#edNotes').value.split(',').map(x=>x.trim()).filter(Boolean), resetAt:cfg.resetAt||RESET_AT, updatedAt:Date.now()};
   if(!mm) nc.perPorsi={sterofoam:num($('#edPpS').value), tahu:num($('#edPpT').value)};
   $('#edSave').disabled=true; $('#edSave').textContent='Menyimpan…';
