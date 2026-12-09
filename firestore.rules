@@ -1,0 +1,63 @@
+rules_version = '2';
+// Aturan keamanan Firestore untuk kasir Mamamatcha & Tahu Kocek.
+// Tempel isi file ini di Firebase console → Firestore → Rules → Publish.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isOwner() {
+      return signedIn()
+        && request.auth.token.email == 'zakyarkant@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+    function validBiz(biz) { return biz in ['mamamatcha', 'tahukocek']; }
+    // HP kasir hanya boleh menandai batal, tidak boleh mengubah isi transaksi/pengeluaran
+    function onlyVoidChange() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['voided', 'voidTs']);
+    }
+
+    match /biz/{biz} {
+      // Menu & pengaturan bersama: semua HP boleh membaca, hanya owner yang boleh mengubah
+      match /meta/{docId} {
+        allow read: if signedIn() && validBiz(biz);
+        allow write: if isOwner() && validBiz(biz);
+      }
+      // Transaksi & pengeluaran: HP kasir hanya boleh menambah dan menandai batal.
+      // Hanya owner yang boleh membaca dan menghapus.
+      match /tx/{id} {
+        allow create: if signedIn() && validBiz(biz);
+        allow update: if isOwner() || (signedIn() && onlyVoidChange());
+        allow read, delete: if isOwner();
+      }
+      match /exp/{id} {
+        allow create: if signedIn() && validBiz(biz);
+        allow update: if isOwner() || (signedIn() && onlyVoidChange());
+        allow read, delete: if isOwner();
+      }
+      // Ringkasan shift
+      match /shifts/{id} {
+        allow create, update: if signedIn() && validBiz(biz);
+        allow read, delete: if isOwner();
+      }
+      // Riwayat stok (stok awal, masuk, koreksi, pemakaian susu)
+      match /stocklog/{id} {
+        allow create: if signedIn() && validBiz(biz);
+        allow read, update, delete: if isOwner();
+      }
+      // Ringkasan harian per HP & posisi stok per outlet (ditimpa terus oleh HP kasir)
+      match /daily/{id} {
+        allow create, update: if signedIn() && validBiz(biz);
+        allow read, delete: if isOwner();
+      }
+      match /outletStock/{outlet} {
+        allow create, update: if signedIn() && validBiz(biz);
+        allow read, delete: if isOwner();
+      }
+      // Kiriman stok dari owner ke outlet: HP kasir membaca, hanya owner yang menulis
+      match /outlets/{outlet}/inbox/{id} {
+        allow read: if signedIn() && validBiz(biz);
+        allow write: if isOwner();
+      }
+    }
+  }
+}
