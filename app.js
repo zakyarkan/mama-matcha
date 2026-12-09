@@ -159,6 +159,7 @@ function lockOwner(){ ownerUnlockedUntil=0; toast('Mode owner dikunci'); render(
 
 /* ================= HEADER ================= */
 function renderHeader(){
+  if(typeof renderSyncBadge==='function') renderSyncBadge();
   $('#brand').textContent = S.businessName || 'Kasir';
   document.title = 'Kasir ' + (S.businessName||'');
   $('#empName').textContent = SESSION.employee || 'Isi nama';
@@ -275,6 +276,7 @@ function checkout(){
   TX.push(tx);
   if(!save(K.tx,TX)){ TX.pop(); return; }
   applyUse(tx.use,-1); saveStock();
+  pushTx(tx);
   const ch = tx.change;
   CART=[]; PAY={method:'Tunai',paid:0};
   closeSheet(); render();
@@ -316,7 +318,8 @@ function doVoid(id){
   const t=TX.find(x=>x.id===id); if(!t) return;
   t.voided=true; t.voidTs=Date.now();
   save(K.tx,TX);
-  if(t.use){ applyUse(t.use,+1); saveStock(); } closeSheet(); render(); toast('Transaksi dibatalkan');
+  if(t.use){ applyUse(t.use,+1); saveStock(); }
+  pushVoid(t); closeSheet(); render(); toast('Transaksi dibatalkan');
 }
 
 /* ================= LAPORAN ================= */
@@ -461,7 +464,7 @@ function finishShift(){
   SHIFTS.push({id:uid(), start, end, outlet:S.deviceOutlet, employee:SESSION.employee, omzet:r.omzet, cups:r.cups, count:r.count, text, susu:SHIFT_SUSU||undefined});
   SHIFT_SUSU=null;
   SESSION.shiftStart=end+1; SESSION.employee='';
-  save(K.shifts,SHIFTS); save(K.session,SESSION);
+  save(K.shifts,SHIFTS); save(K.session,SESSION); pushShift(SHIFTS[SHIFTS.length-1]);
   closeSheet(); go('kasir'); pickEmployee(false);
   toast('Shift ditutup');
 }
@@ -470,6 +473,7 @@ function finishShift(){
 function autoCloseShift(){
   const today=sod(Date.now());
   if(!SESSION.shiftStart || SESSION.shiftStart>=today) return false;
+  const nBefore=SHIFTS.length;
   // tutup per hari kalender, supaya satu ringkasan tidak pernah mencakup dua hari
   while(SESSION.shiftStart < today){
     const start=SESSION.shiftStart, end=sod(start)+DAY-1;
@@ -483,6 +487,7 @@ function autoCloseShift(){
   }
   SESSION.employee='';
   save(K.shifts,SHIFTS); save(K.session,SESSION);
+  if(typeof pushShift==='function') SHIFTS.slice(nBefore).forEach(pushShift);
   return true;
 }
 function checkNewDay(){
@@ -505,7 +510,7 @@ function autoBanner(){
 function sendAutoShift(id){
   const x=SHIFTS.find(s=>s.id===id); if(!x) return;
   window.open(`https://wa.me/${waNumber(ownerWa())}?text=${encodeURIComponent(x.text)}`,'_blank');
-  x.sent=true; save(K.shifts,SHIFTS); render();
+  x.sent=true; save(K.shifts,SHIFTS); pushShift(x); render();
 }
 // Tanya pemakaian susu untuk shift yang ditutup otomatis (ditanyakan ke karyawan berikutnya)
 function checkPendingSusu(){
@@ -515,12 +520,12 @@ function checkPendingSusu(){
     onOk:v=>{
       x.text=shiftText(x.start,x.end,true,v).text;
       recordSusu(v, x.end, x.employee);
-      x.susu=v; x.needsSusu=false; save(K.shifts,SHIFTS);
+      x.susu=v; x.needsSusu=false; save(K.shifts,SHIFTS); pushShift(x);
       closeSheet(); render(); checkPendingSusu();
     }});
   return true;
 }
-function dismissAutoShift(id){ const x=SHIFTS.find(s=>s.id===id); if(!x) return; x.sent=true; save(K.shifts,SHIFTS); render(); }
+function dismissAutoShift(id){ const x=SHIFTS.find(s=>s.id===id); if(!x) return; x.sent=true; save(K.shifts,SHIFTS); pushShift(x); render(); }
 
 /* ================= STOK (tampilan) ================= */
 const STOCK_LOG_LABEL = {init:'Stok awal', adjust:'Koreksi stok', in:'Stok masuk', usage:'Pemakaian susu'};
@@ -579,6 +584,7 @@ function saveExpense(){
   const e={id:uid(), ts:Date.now(), outlet:S.deviceOutlet, employee:SESSION.employee, desc:desc[0].toUpperCase()+desc.slice(1), amount, voided:false};
   EXP.push(e);
   if(!save(K.exp,EXP)){ EXP.pop(); return; }
+  pushExp(e);
   closeSheet(); render(); toast(`Pengeluaran ${e.desc} ${rp(amount)} dicatat`);
 }
 function expenseTodayHtml(){
@@ -599,7 +605,7 @@ function voidExpense(id){
       <div style="display:flex;gap:8px"><button class="btn" style="flex:1" onclick="closeSheet()">Tidak</button><button class="btn dan" style="flex:1" onclick="doVoidExpense('${id}')">Ya, hapus</button></div>`);
   }, 'Menghapus pengeluaran memerlukan PIN owner');
 }
-function doVoidExpense(id){ const e=EXP.find(x=>x.id===id); if(!e) return; e.voided=true; e.voidTs=Date.now(); save(K.exp,EXP); closeSheet(); render(); toast('Pengeluaran dihapus'); }
+function doVoidExpense(id){ const e=EXP.find(x=>x.id===id); if(!e) return; e.voided=true; e.voidTs=Date.now(); save(K.exp,EXP); pushExp(e); closeSheet(); render(); toast('Pengeluaran dihapus'); }
 
 function stockChangeText(l){
   const e=Object.entries(l.changes||{}).filter(([,v])=>v!==0);
@@ -630,8 +636,8 @@ function saveStockForm(mode){
     low[x.id]=parseInt($(`[data-l="${x.id}"]`).value.replace(/\D/g,''))||0;
   }
   STK.qty=qty; STK.low=low; STK.init=true;
-  STK.log.push({ts:Date.now(), type:mode, by:SESSION.employee||'Owner', changes:{...qty}, note:($('#stNote')||{}).value?.trim()||''});
-  saveStock(); closeSheet(); render(); toast(mode==='init'?'Stok awal disimpan, siap berjualan':'Stok dikoreksi');
+  STK.log.push({id:uid(), ts:Date.now(), type:mode, by:SESSION.employee||'Owner', changes:{...qty}, note:($('#stNote')||{}).value?.trim()||''});
+  saveStock(); pushStockLog(STK.log[STK.log.length-1]); closeSheet(); render(); toast(mode==='init'?'Stok awal disimpan, siap berjualan':'Stok dikoreksi');
 }
 // Tambah stok (tanpa PIN): isi hanya bahan yang datang
 function openAddStock(){
@@ -647,8 +653,8 @@ function saveAddStock(){
   STOCK_ITEMS.forEach(x=>{ const v=parseInt(($(`[data-a="${x.id}"]`).value||'').replace(/\D/g,''))||0; if(v>0) add[x.id]=v; });
   if(!Object.keys(add).length){ toast('Isi minimal satu bahan'); return; }
   applyUse(add,+1);
-  STK.log.push({ts:Date.now(), type:'in', by:SESSION.employee||'-', changes:add, note:$('#stNote').value.trim()});
-  saveStock(); closeSheet(); render();
+  STK.log.push({id:uid(), ts:Date.now(), type:'in', by:SESSION.employee||'-', changes:add, note:$('#stNote').value.trim()});
+  saveStock(); pushStockLog(STK.log[STK.log.length-1]); closeSheet(); render();
   toast('Stok ditambahkan: '+Object.entries(add).map(([k,v])=>`${stockItem(k).name} +${v}`).join(', '), 3000);
 }
 // Pertanyaan pemakaian susu (dipakai saat tutup shift & setelah tutup otomatis)
@@ -675,8 +681,8 @@ function submitSusu(){
 function recordSusu(v, ts, by){
   const ch={}; Object.entries(v).forEach(([k,n])=>{ ch[k]=-n; });
   applyUse(v,-1);
-  STK.log.push({ts, type:'usage', by:by||'-', changes:ch});
-  saveStock();
+  STK.log.push({id:uid(), ts, type:'usage', by:by||'-', changes:ch});
+  saveStock(); pushStockLog(STK.log[STK.log.length-1], ts);
 }
 
 /* ================= PENGATURAN ================= */
@@ -693,10 +699,12 @@ function vAtur(){
         <div class="kv"><span>Outlet</span><b>${esc(S.deviceOutlet)}</b></div>
         <div class="kv"><span>Total transaksi tersimpan</span><b>${TX.length}</b></div>
         <div class="kv"><span>Menu diperbarui</span><b>${fDT(S.menuUpdatedAt)}</b></div>
-      </div>`;
+      </div>
+      ${syncCardHtml()}`;
     return;
   }
-  $('#main').innerHTML = `
+  if(!canEditGlobal()){ $('#main').innerHTML = limitedSettingsHtml(); return; }
+  $('#main').innerHTML = syncCardHtml() + `
     <div class="row" style="margin-bottom:10px"><h2 class="grow" style="margin:0">Pengaturan Owner</h2><button class="btn sm" onclick="lockOwner()">🔒 Kunci</button></div>
 
     <div class="card"><b>Menu & harga</b>
@@ -787,7 +795,7 @@ function saveMenu(){
   const prev=S.menu; S.menu=menu; S.menuUpdatedAt=Date.now();
   if(!save(K.settings,S)){ S.menu=prev; return; }
   CART=CART.filter(c=>menu.some(m=>m.id===c.id&&m.active)).map(c=>{const m=menu.find(x=>x.id===c.id); return {...c, name:m.name, price:m.price};});
-  toast('Menu disimpan'); render();
+  maybePushConfig(); toast('Menu disimpan'); render();
 }
 function saveRecipes(){
   document.querySelectorAll('#recEd .rgrid').forEach(row=>{
@@ -795,7 +803,7 @@ function saveRecipes(){
     m.recipe={};
     row.querySelectorAll('input').forEach(i=>{ const v=parseInt(i.value.replace(/\D/g,''))||0; if(v>0) m.recipe[i.dataset.p]=v; });
   });
-  save(K.settings,S); toast('Resep disimpan');
+  save(K.settings,S); maybePushConfig(); toast('Resep disimpan');
 }
 function saveGeneral(){
   const pin=$('#pinIn').value.replace(/\D/g,'');
@@ -808,7 +816,7 @@ function saveGeneral(){
   S.businessName=$('#bizIn').value.trim()||'Mamamatcha';
   S.ownerWa=$('#waIn').value.trim();
   S.pin=pin;
-  save(K.settings,S); toast('Pengaturan disimpan'); render();
+  save(K.settings,S); maybePushConfig(); pushStock(); if(window.SYNC) SYNC.resubscribe(); toast('Pengaturan disimpan'); render();
 }
 
 /* file helpers */
@@ -851,12 +859,12 @@ $('#fileIn').addEventListener('change', e=>{
       sheet(shead('Impor menu?')+`<p>${d.menu.length} menu dari file tanggal ${fDT(d.exportedAt)} akan <b>menggantikan</b> menu di HP ini. Data transaksi tidak berubah.</p>
         <div class="small muted" style="margin-bottom:12px">${d.menu.filter(m=>m.active).map(m=>esc(m.name)+' '+rp(m.price)).join(' · ')}</div>
         <button class="btn pri blk" id="okImp">Ya, impor menu</button>`);
-      $('#okImp').onclick=()=>{ S.menu=d.menu; if(Array.isArray(d.notes)) S.notes=d.notes; S.menuUpdatedAt=Date.now(); CART=[]; save(K.settings,S); ensureRecipes(); closeSheet(); render(); toast('Menu diperbarui'); };
+      $('#okImp').onclick=()=>{ S.menu=d.menu; if(Array.isArray(d.notes)) S.notes=d.notes; S.menuUpdatedAt=Date.now(); CART=[]; save(K.settings,S); ensureRecipes(); maybePushConfig(); closeSheet(); render(); toast('Menu diperbarui'); };
     } else if(fileMode==='restore'){
       if(d.type!=='mamamatcha-backup'||!d.settings){ toast('Ini bukan file backup'); return; }
       sheet(shead('Pulihkan backup?')+`<div class="notice bad">Semua data di HP ini akan <b>diganti</b> dengan isi backup (${(d.tx||[]).length} transaksi, dibuat ${fDT(d.exportedAt)}).</div>
         <button class="btn dan blk" id="okRes">Ya, pulihkan</button>`);
-      $('#okRes').onclick=()=>{ S=d.settings; TX=d.tx||[]; SESSION=d.session||{employee:'',shiftStart:Date.now()}; SHIFTS=d.shifts||[]; STK=d.stock||emptyStock(); EXP=d.exp||[]; CART=[]; saveAll(); closeSheet(); render(); toast('Data dipulihkan'); };
+      $('#okRes').onclick=()=>{ S=d.settings; TX=d.tx||[]; SESSION=d.session||{employee:'',shiftStart:Date.now()}; SHIFTS=d.shifts||[]; STK=d.stock||emptyStock(); EXP=d.exp||[]; CART=[]; saveAll(); initialUpload(); closeSheet(); render(); toast('Data dipulihkan'); };
     }
   };
   rd.readAsText(file);
@@ -866,6 +874,172 @@ function resetTx(){
     <p class="small">Ketik <b>HAPUS</b> untuk konfirmasi:</p><input class="inp" id="cf" style="margin-bottom:10px">
     <button class="btn dan blk" onclick="if($('#cf').value.trim().toUpperCase()==='HAPUS'){TX=[];SHIFTS=[];EXP=[];saveAll();closeSheet();render();toast('Transaksi dihapus')}else toast('Ketik HAPUS dulu')">Hapus permanen</button>`);
 }
+
+/* ================= SINKRON ONLINE (sisi aplikasi) =================
+   Semua data tetap disimpan dulu di HP. Fungsi push* di bawah hanya memasukkan data ke
+   antrean (localStorage); modul sync.js yang mengirimnya ke Firebase saat ada internet. */
+const menuLabel = m => m.name;
+const BIZ = 'mamamatcha', PFX = 'mm_', UNIT_LABEL = 'cup';
+const DASHBOARD_URL = 'https://zakyarkan.github.io/mama-matcha/owner.html';
+const DEVICE_ID = (()=>{ try{ let d=localStorage.getItem(PFX+'device'); if(!d){ d='d'+uid(); localStorage.setItem(PFX+'device',d); } return d; }catch(e){ return 'dtemp'; } })();
+const slugKey = s => String(s||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'') || 'outlet';
+const outletKey = () => slugKey(S.deviceOutlet);
+const dayKey = ts => { const d=new Date(ts); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; };
+const bizPath = (...a) => ['biz',BIZ,...a].join('/');
+const clean = o => JSON.parse(JSON.stringify(o));   // Firestore menolak nilai undefined
+let SYNC_N=0, SYNC_STATE=null;
+
+function syncPushMany(items){
+  try{
+    const q=JSON.parse(localStorage.getItem(PFX+'syncq')||'[]');
+    const idx=new Map(q.map((x,i)=>[x.path,i]));
+    items.forEach(({path,data})=>{
+      const seq=Date.now()*1000+(SYNC_N++%1000);
+      if(idx.has(path)){ const i=idx.get(path); q[i]={path, data:{...q[i].data, ...data}, seq}; }
+      else { idx.set(path,q.length); q.push({path,data,seq}); }
+    });
+    localStorage.setItem(PFX+'syncq', JSON.stringify(q));
+  }catch(e){ console.warn('[sync] antrean', e); }
+  window.dispatchEvent(new Event('syncq'));
+}
+const syncPush = (path,data) => syncPushMany([{path,data}]);
+const tag = o => clean({...o, outletKey:outletKey(), deviceId:DEVICE_ID});
+const txItem    = t => ({path:bizPath('tx',t.id), data:tag(t)});
+const expItem   = e => ({path:bizPath('exp',e.id), data:tag(e)});
+const shiftItem = x => ({path:bizPath('shifts',x.id), data:tag(x)});
+function logItem(l){ if(!l.id) l.id=uid(); return {path:bizPath('stocklog',l.id), data:tag({...l, outlet:S.deviceOutlet})}; }
+function stockItemDoc(){
+  return {path:bizPath('outletStock',outletKey()), data:clean({outlet:S.deviceOutlet, outletKey:outletKey(), deviceId:DEVICE_ID, init:!!STK.init,
+    items:STOCK_ITEMS.map(x=>({id:x.id, name:x.name, unit:x.unit, qty:stockQty(x.id), low:stockLow(x.id)})), updatedAt:Date.now()})};
+}
+function usageLogsBetween(a,b){   // pemakaian manual (mis. susu) yang dicatat di riwayat stok
+  const u={};
+  STK.log.filter(l=>l.type==='usage' && l.ts>=a && l.ts<b).forEach(l=>Object.entries(l.changes||{}).forEach(([k,v])=>{ u[k]=(u[k]||0)-v; }));
+  return u;
+}
+// Ringkasan harian HP ini — owner membaca ringkasan ini, bukan semua transaksi (hemat kuota gratis)
+function dayItem(ts){
+  const a=sod(ts), r=summarize(a,a+DAY), use=sumUse(r.list);
+  Object.entries(usageLogsBetween(a,a+DAY)).forEach(([k,v])=>{ use[k]=(use[k]||0)+v; });
+  return {path:bizPath('daily',`${dayKey(a)}_${outletKey()}_${DEVICE_ID}`), data:clean({
+    date:dayKey(a), outlet:S.deviceOutlet, outletKey:outletKey(), deviceId:DEVICE_ID, unit:UNIT_LABEL,
+    omzet:r.omzet, count:r.count, cups:r.cups, voided:r.voided, byMethod:r.byMethod,
+    items:r.items.map(([name,v])=>({name, qty:v.qty, sum:v.sum})),
+    emps:r.emps.map(([name,v])=>({name, sum:v.sum, n:v.n, cups:v.cups})),
+    expense:r.expense, exps:r.exps.map(e=>({desc:e.desc, amount:e.amount, ts:e.ts, employee:e.employee})),
+    use, updatedAt:Date.now()})};
+}
+const pushTx    = t => syncPushMany([txItem(t), dayItem(t.ts), stockItemDoc()]);
+const pushVoid  = t => syncPushMany([{path:bizPath('tx',t.id), data:{voided:true, voidTs:t.voidTs}}, dayItem(t.ts), stockItemDoc()]);
+const pushExp   = e => syncPushMany([expItem(e), dayItem(e.ts)]);
+const pushShift = x => syncPush(shiftItem(x).path, shiftItem(x).data);
+const pushStockLog = (l, dayTs) => syncPushMany([logItem(l), stockItemDoc(), ...(dayTs?[dayItem(dayTs)]:[])]);
+const pushStock = () => syncPushMany([stockItemDoc()]);
+
+// Menu & pengaturan bersama: hanya HP yang login owner yang boleh mengirim
+function configDoc(){ return clean({businessName:S.businessName, menu:S.menu, notes:S.notes, outlets:S.outlets, ownerWa:S.ownerWa, pin:S.pin, perPorsi:S.perPorsi, updatedAt:Date.now()}); }
+function pushConfig(){ const c=configDoc(); S.cfgAt=c.updatedAt; save(K.settings,S); syncPush(bizPath('meta','config'), c); }
+const isOwnerDevice = () => !!(window.SYNC && window.SYNC.isOwner());
+function maybePushConfig(){ if(isOwnerDevice()) pushConfig(); }
+// Sebelum HP pernah tersambung, pengaturan masih bisa diubah lokal seperti dulu
+const canEditGlobal = () => isOwnerDevice() || !localStorage.getItem(PFX+'sync_init');
+function applyConfig(cfg){
+  if(!cfg || !cfg.updatedAt || cfg.updatedAt <= (S.cfgAt||0)) return;
+  ['businessName','menu','notes','outlets','ownerWa','pin','perPorsi'].forEach(k=>{ if(cfg[k]!==undefined) S[k]=cfg[k]; });
+  S.cfgAt=cfg.updatedAt; S.menuUpdatedAt=cfg.updatedAt;
+  if(typeof ensureRecipes==='function') ensureRecipes();
+  save(K.settings,S);
+  CART=CART.filter(c=>S.menu.some(m=>m.id===c.id && m.active)).map(c=>{ const m=S.menu.find(x=>x.id===c.id); return {...c, name:menuLabel(m), price:m.price}; });
+  render(); toast('Menu & pengaturan diperbarui dari owner', 3000);
+}
+// Kiriman stok dari owner (dashboard) untuk outlet HP ini
+const inboxSince = () => STK.inboxTs || 0;
+function usedSince(ts){
+  const u=sumUse(TX.filter(t=>!t.voided && t.ts>ts));
+  Object.entries(usageLogsBetween(ts+1, Infinity)).forEach(([k,v])=>{ u[k]=(u[k]||0)+v; });
+  return u;
+}
+function applyInbox(ev){
+  STK.inboxIds=STK.inboxIds||[];
+  if(!ev || !ev.id || STK.inboxIds.includes(ev.id)) return;
+  const ch=ev.changes||{};
+  if(ev.type==='in') applyUse(ch,+1);
+  else { // stok awal / koreksi dari owner: angka owner dikurangi yang sudah terjual di HP ini sesudahnya
+    const used=usedSince(ev.ts||0);
+    Object.entries(ch).forEach(([k,v])=>{ STK.qty[k]=(+v||0)-(used[k]||0); });
+    if(ev.low) STK.low={...STK.low, ...ev.low};
+    STK.init=true;
+  }
+  const entry={id:ev.id, ts:ev.ts||Date.now(), type:ev.type, by:'Owner (jarak jauh)', changes:ch, note:ev.note||''};
+  STK.log.push(entry);
+  STK.inboxIds=[...STK.inboxIds, ev.id].slice(-300);
+  STK.inboxTs=Math.max(STK.inboxTs||0, ev.ts||0);
+  saveStock(); pushStockLog(entry); render();
+  toast(ev.type==='in'?'Owner menambahkan stok':'Owner mengatur stok outlet ini', 3000);
+}
+function initialUpload(){
+  let ch=false; STK.log.forEach(l=>{ if(!l.id){ l.id=uid(); ch=true; } }); if(ch) saveStock();
+  const days=new Set([...TX.map(t=>sod(t.ts)), ...EXP.map(e=>sod(e.ts))]);
+  syncPushMany([...TX.map(txItem), ...EXP.map(expItem), ...SHIFTS.map(shiftItem), ...STK.log.map(logItem), ...[...days].map(dayItem), stockItemDoc()]);
+}
+function onSyncStatus(st){
+  SYNC_STATE=st; renderSyncBadge();
+  const c=document.getElementById('syncCard'); if(c) c.outerHTML=syncCardHtml();
+}
+function renderSyncBadge(){
+  const el=document.getElementById('syncChip'); if(!el) return;
+  const st=SYNC_STATE; let t, cls='';
+  if(!st) { t='☁️ …'; }
+  else if(!navigator.onLine){ t='☁️ offline'+(st.pending?` · ${st.pending}`:''); cls='warn'; }
+  else if(!st.user){ t='☁️ menyambung'; }
+  else if(st.pending){ t=`☁️ ${st.pending} antre`; }
+  else t='☁️ ✓';
+  el.textContent=t; el.className='chip'+(cls?' '+cls:'');
+}
+function syncCardHtml(){
+  const st=SYNC_STATE||{};
+  const stat = !window.SYNC ? 'Belum aktif (buka sekali saat online)' : !navigator.onLine ? 'Offline — data disimpan di HP' : !st.user ? 'Menyambung…' : st.pending ? 'Mengirim data…' : 'Tersambung ✓';
+  return `<div class="card" id="syncCard"><b>☁️ Sinkron online</b>
+    <div class="kv"><span>Status</span><b>${stat}</b></div>
+    <div class="kv"><span>Menunggu dikirim</span><b>${st.pending||0} data</b></div>
+    <div class="kv"><span>Terakhir terkirim</span><b>${st.lastSync?fDT(st.lastSync):'-'}</b></div>
+    <div class="kv"><span>HP ini</span><b>${esc(S.deviceOutlet)} · ${DEVICE_ID.slice(-5)}</b></div>
+    ${st.error?`<div class="notice warn" style="margin-top:8px">${esc(st.error)}</div>`:''}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+      <button class="btn sm" onclick="window.SYNC?SYNC.flush():toast('Modul sinkron belum siap, cek internet')">Sinkron sekarang</button>
+      ${st.owner ? `<button class="btn sm" onclick="SYNC.logoutOwner()">Keluar owner</button>`
+                 : `<button class="btn sm pri" onclick="window.SYNC?SYNC.loginOwner():toast('Modul sinkron belum siap, cek internet')">Login owner (Google)</button>`}
+      <a class="btn sm" href="${DASHBOARD_URL}" target="_blank" rel="noopener">📊 Dashboard owner</a>
+    </div>
+    ${st.owner?`<p class="small muted" style="margin:10px 0 6px">Masuk sebagai owner. Perubahan menu, harga, outlet, nomor WA & PIN di HP ini otomatis dikirim ke semua HP ${esc(S.businessName)}.</p>
+      <button class="btn sm" onclick="pushConfig();toast('Menu & pengaturan dikirim ke semua HP')">Kirim menu & pengaturan HP ini ke semua HP</button>`:''}
+  </div>`;
+}
+function saveDeviceOutlet(){
+  const v=$('#devOut2').value; if(!S.outlets.includes(v)) return;
+  S.deviceOutlet=v; save(K.settings,S); pushStock(); if(window.SYNC) SYNC.resubscribe();
+  toast('Outlet HP ini: '+v); render();
+}
+function limitedSettingsHtml(){
+  return `<div class="row" style="margin-bottom:10px"><h2 class="grow" style="margin:0">Pengaturan</h2><button class="btn sm" onclick="lockOwner()">🔒 Kunci</button></div>
+    ${syncCardHtml()}
+    <div class="notice ok">Menu, harga, ${typeof saveRecipes==='function'?'resep bahan':'pemakaian bahan'}, daftar outlet, nomor WA & PIN diatur dari HP owner (Login owner) dan otomatis terkirim ke HP ini.</div>
+    <div class="card"><b>HP ini dipakai di outlet</b>
+      <select class="inp" id="devOut2" style="margin:8px 0">${S.outlets.map(o=>`<option ${o===S.deviceOutlet?'selected':''}>${esc(o)}</option>`).join('')}</select>
+      <button class="btn pri blk" onclick="saveDeviceOutlet()">Simpan outlet</button>
+    </div>
+    <div class="card"><b>Backup & data</b>
+      <p class="small muted">Data juga tersimpan di server saat online. Backup tetap disarankan sesekali.</p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <button class="btn" onclick="backup()">💾 Backup</button>
+        <button class="btn" onclick="pickFile('restore')">♻️ Pulihkan</button>
+        <button class="btn" onclick="exportCsv()">📊 Export CSV</button>
+      </div>
+    </div>`;
+}
+window.SYNC_APP = { biz:BIZ, prefix:PFX, outletKey, inboxSince, onInbox:applyInbox, onConfig:applyConfig, onStatus:onSyncStatus, initialUpload, toast };
+window.addEventListener('online', renderSyncBadge); window.addEventListener('offline', renderSyncBadge);
+
 
 /* ================= START ================= */
 autoCloseShift();
