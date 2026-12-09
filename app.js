@@ -23,7 +23,7 @@ function save(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)); return tru
 function defaultSettings(){
   return {
     version:1, businessName:'Mamamatcha', pin:'2903', ownerWa:DEFAULT_OWNER_WA,
-    outlets:['Outlet 1'], deviceOutlet:'Outlet 1',
+    outlets:['Outlet Parakan'], deviceOutlet:'',
     menu: DEFAULT_MENU.map(([name,price],i)=>({id:'m'+(i+1), name, price, active:true})),
     menuUpdatedAt: Date.now(), menuRev: MENU_REV,
     notes:['Less sugar','Less ice','No ice']
@@ -926,20 +926,24 @@ function usageLogsBetween(a,b){   // pemakaian manual (mis. susu) yang dicatat d
   return u;
 }
 // Ringkasan harian HP ini — owner membaca ringkasan ini, bukan semua transaksi (hemat kuota gratis)
-function dayItem(ts){
-  const a=sod(ts), r=summarize(a,a+DAY), use=sumUse(r.list);
+function dayItem(ts, outlet=S.deviceOutlet){
+  // hanya transaksi & pengeluaran milik outlet ini (HP bisa pindah outlet di tengah hari)
+  const a=sod(ts), allTX=TX, allEXP=EXP; let r;
+  TX=TX.filter(t=>(t.outlet||outlet)===outlet); EXP=EXP.filter(e=>(e.outlet||outlet)===outlet);
+  try{ r=summarize(a,a+DAY); } finally { TX=allTX; EXP=allEXP; }
+  const use=sumUse(r.list), key=slugKey(outlet);
   Object.entries(usageLogsBetween(a,a+DAY)).forEach(([k,v])=>{ use[k]=(use[k]||0)+v; });
-  return {path:bizPath('daily',`${dayKey(a)}_${outletKey()}_${DEVICE_ID}`), data:clean({
-    date:dayKey(a), outlet:S.deviceOutlet, outletKey:outletKey(), deviceId:DEVICE_ID, unit:UNIT_LABEL,
+  return {path:bizPath('daily',`${dayKey(a)}_${key}_${DEVICE_ID}`), data:clean({
+    date:dayKey(a), outlet, outletKey:key, deviceId:DEVICE_ID, unit:UNIT_LABEL,
     omzet:r.omzet, count:r.count, cups:r.cups, voided:r.voided, byMethod:r.byMethod,
     items:r.items.map(([name,v])=>({name, qty:v.qty, sum:v.sum})),
     emps:r.emps.map(([name,v])=>({name, sum:v.sum, n:v.n, cups:v.cups})),
     expense:r.expense, exps:r.exps.map(e=>({desc:e.desc, amount:e.amount, ts:e.ts, employee:e.employee})),
     use, updatedAt:Date.now()})};
 }
-const pushTx    = t => syncPushMany([txItem(t), dayItem(t.ts), stockItemDoc()]);
-const pushVoid  = t => syncPushMany([{path:bizPath('tx',t.id), data:{voided:true, voidTs:t.voidTs}}, dayItem(t.ts), stockItemDoc()]);
-const pushExp   = e => syncPushMany([expItem(e), dayItem(e.ts)]);
+const pushTx    = t => syncPushMany([txItem(t), dayItem(t.ts, t.outlet||S.deviceOutlet), stockItemDoc()]);
+const pushVoid  = t => syncPushMany([{path:bizPath('tx',t.id), data:{voided:true, voidTs:t.voidTs}}, dayItem(t.ts, t.outlet||S.deviceOutlet), stockItemDoc()]);
+const pushExp   = e => syncPushMany([expItem(e), dayItem(e.ts, e.outlet||S.deviceOutlet)]);
 const pushShift = x => syncPush(shiftItem(x).path, shiftItem(x).data);
 const pushStockLog = (l, dayTs) => syncPushMany([logItem(l), stockItemDoc(), ...(dayTs?[dayItem(dayTs)]:[])]);
 const pushStock = () => syncPushMany([stockItemDoc()]);
@@ -950,7 +954,8 @@ function pushConfig(){ const c=configDoc(); S.cfgAt=c.updatedAt; save(K.settings
 const isOwnerDevice = () => !!(window.SYNC && window.SYNC.isOwner());
 function maybePushConfig(){ if(isOwnerDevice()) pushConfig(); }
 // Sebelum HP pernah tersambung, pengaturan masih bisa diubah lokal seperti dulu
-const canEditGlobal = () => isOwnerDevice() || !localStorage.getItem(PFX+'sync_init');
+// Setelah HP pernah tersambung, menu, harga, outlet, WA & PIN hanya diubah dari Dashboard Owner
+const canEditGlobal = () => !localStorage.getItem(PFX+'sync_init');
 function applyConfig(cfg){
   if(!cfg || !cfg.updatedAt || cfg.updatedAt <= (S.cfgAt||0)) return;
   ['businessName','menu','notes','outlets','ownerWa','pin','perPorsi'].forEach(k=>{ if(cfg[k]!==undefined) S[k]=cfg[k]; });
@@ -959,6 +964,7 @@ function applyConfig(cfg){
   save(K.settings,S);
   CART=CART.filter(c=>S.menu.some(m=>m.id===c.id && m.active)).map(c=>{ const m=S.menu.find(x=>x.id===c.id); return {...c, name:menuLabel(m), price:m.price}; });
   render(); toast('Menu & pengaturan diperbarui dari owner', 3000);
+  ensureOutlet();
 }
 // Kiriman stok dari owner (dashboard) untuk outlet HP ini
 const inboxSince = () => STK.inboxTs || 0;
@@ -987,8 +993,8 @@ function applyInbox(ev){
 }
 function initialUpload(){
   let ch=false; STK.log.forEach(l=>{ if(!l.id){ l.id=uid(); ch=true; } }); if(ch) saveStock();
-  const days=new Set([...TX.map(t=>sod(t.ts)), ...EXP.map(e=>sod(e.ts))]);
-  syncPushMany([...TX.map(txItem), ...EXP.map(expItem), ...SHIFTS.map(shiftItem), ...STK.log.map(logItem), ...[...days].map(dayItem), stockItemDoc()]);
+  const days=new Map([...TX, ...EXP].map(x=>{ const o=x.outlet||S.deviceOutlet; return [sod(x.ts)+'|'+o, [sod(x.ts), o]]; }));
+  syncPushMany([...TX.map(txItem), ...EXP.map(expItem), ...SHIFTS.map(shiftItem), ...STK.log.map(logItem), ...[...days.values()].map(([d,o])=>dayItem(d,o)), stockItemDoc()]);
 }
 function onSyncStatus(st){
   SYNC_STATE=st; renderSyncBadge();
@@ -1023,8 +1029,7 @@ function syncCardHtml(){
       ${isOwnerPhone()?`<button class="btn sm" onclick="askDeviceRole(true)">Jadikan HP outlet</button>`
                       :(st.owner?`<button class="btn sm" onclick="askDeviceRole(true)">Jadikan HP owner / uji coba</button>`:'')}
     </div>
-    ${st.owner?`<p class="small muted" style="margin:10px 0 6px">Masuk sebagai owner. Perubahan menu, harga, outlet, nomor WA & PIN di HP ini otomatis dikirim ke semua HP ${esc(S.businessName)}.</p>
-      <button class="btn sm" onclick="pushConfig();toast('Menu & pengaturan dikirim ke semua HP')">Kirim menu & pengaturan HP ini ke semua HP</button>`:''}
+    ${st.owner?`<p class="small muted" style="margin:10px 0 0">Masuk sebagai owner. Menu, harga, outlet, nomor WA & PIN diubah dari <b>Dashboard Owner</b> dan langsung berlaku di semua HP.</p>`:''}
   </div>`;
 }
 function saveDeviceOutlet(){
@@ -1035,7 +1040,7 @@ function saveDeviceOutlet(){
 function limitedSettingsHtml(){
   return `<div class="row" style="margin-bottom:10px"><h2 class="grow" style="margin:0">Pengaturan</h2><button class="btn sm" onclick="lockOwner()">🔒 Kunci</button></div>
     ${syncCardHtml()}
-    <div class="notice ok">Menu, harga, ${typeof saveRecipes==='function'?'resep bahan':'pemakaian bahan'}, daftar outlet, nomor WA & PIN diatur dari HP owner (Login owner) dan otomatis terkirim ke HP ini.</div>
+    <div class="notice ok">Menu, harga, ${typeof saveRecipes==='function'?'resep bahan':'pemakaian bahan'}, daftar outlet, nomor WA & PIN diatur owner dari <b>Dashboard Owner</b> dan otomatis terkirim ke HP ini.</div>
     <div class="card"><b>HP ini dipakai di outlet</b>
       <select class="inp" id="devOut2" style="margin:8px 0">${S.outlets.map(o=>`<option ${o===S.deviceOutlet?'selected':''}>${esc(o)}</option>`).join('')}</select>
       <button class="btn pri blk" onclick="saveDeviceOutlet()">Simpan outlet</button>
@@ -1070,12 +1075,56 @@ window.SYNC_APP = { biz:BIZ, prefix:PFX, outletKey, inboxSince, onInbox:applyInb
 window.addEventListener('online', renderSyncBadge); window.addEventListener('offline', renderSyncBadge);
 
 
+/* ================= MULAI RESMI & PILIH OUTLET ================= */
+// Semua data sebelum waktu ini adalah uji coba dan dihapus sekali (di HP ini & di server lewat Dashboard Owner)
+const RESET_AT = 1796806067776;
+const OFFICIAL_OUTLETS = ['Outlet Parakan'];
+function officialReset(){
+  try{ if(+localStorage.getItem(PFX+'reset_at')===RESET_AT) return; }catch(e){ return; }
+  TX=TX.filter(t=>t.ts>=RESET_AT); EXP=EXP.filter(e=>e.ts>=RESET_AT); SHIFTS=SHIFTS.filter(x=>(x.end||0)>=RESET_AT);
+  const keepStock = STK.init && STK.log.some(l=>l.ts>=RESET_AT && (l.type==='init'||l.type==='adjust'));
+  if(!keepStock){ STK=emptyStock(); STK.inboxTs=RESET_AT; }
+  if((SESSION.shiftStart||0)<RESET_AT) SESSION.shiftStart=RESET_AT;
+  S.outlets=[...OFFICIAL_OUTLETS]; if(!S.outlets.includes(S.deviceOutlet)) S.deviceOutlet='';
+  CART=[];
+  try{ // antrean kirim: buang data uji coba yang belum terkirim; ringkasan & stok nanti dihitung ulang
+    const q=JSON.parse(localStorage.getItem(PFX+'syncq')||'[]').filter(x=>{
+      const p=x.path, d=x.data||{}, id=p.split('/').pop();
+      if(/\/(daily|outletStock)\//.test(p)) return false;
+      if(/\/tx\//.test(p)) return TX.some(t=>t.id===id);
+      if(/\/exp\//.test(p)) return EXP.some(e=>e.id===id);
+      if(/\/shifts\//.test(p)) return SHIFTS.some(s=>s.id===id);
+      if(/\/stocklog\//.test(p)) return (d.ts||0)>=RESET_AT;
+      return true;
+    });
+    localStorage.setItem(PFX+'syncq', JSON.stringify(q));
+  }catch(e){}
+  saveAll();
+  try{ localStorage.setItem(PFX+'reset_at', String(RESET_AT)); }catch(e){}
+}
+const outletValid = () => !!S.deviceOutlet && S.outlets.includes(S.deviceOutlet);
+// Karyawan memilih outletnya sendiri (tanpa PIN). Kalau hanya ada 1 outlet, langsung dipilihkan.
+function ensureOutlet(){
+  if(outletValid()) return false;
+  if(S.outlets.length===1){ setOutlet(S.outlets[0], true); return false; }
+  sheet(shead('Kamu jaga di outlet mana?', false)+`<p class="small muted" style="margin-top:0">Pilih sekali saja. Semua penjualan dari HP ini akan tercatat di outlet ini.</p>
+    ${S.outlets.map((o,i)=>`<button class="list-btn" onclick="setOutlet(S.outlets[${i}])">📍 ${esc(o)}</button>`).join('')}`, {locked:true});
+  return true;
+}
+function setOutlet(o, silent){
+  S.deviceOutlet=o; save(K.settings,S);
+  syncPushMany([dayItem(Date.now()), stockItemDoc()]);
+  if(window.SYNC) SYNC.resubscribe();
+  if(!silent){ closeSheet(); toast('Outlet HP ini: '+o); render(); if(!SESSION.employee) pickEmployee(false); }
+}
+
 /* ================= START ================= */
+officialReset();
 autoCloseShift();
 render();
 setInterval(checkNewDay, 30000);
 document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible') checkNewDay(); });
-if(!SESSION.employee) pickEmployee(false); else checkPendingSusu();
+if(!ensureOutlet()){ if(!SESSION.employee) pickEmployee(false); else checkPendingSusu(); }
 if('serviceWorker' in navigator && location.protocol.startsWith('http')){
   window.addEventListener('load', ()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
 }

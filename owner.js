@@ -25,6 +25,20 @@ const BIZ = {
   tahukocek: {name:'Tahu Kocek JIGOR', unit:'porsi', cls:'tk', items:[['sterofoam','Sterofoam','pcs'],['tahu','Tahu','pcs']]}
 };
 const METHODS=['Tunai','QRIS','Transfer'];
+// Mulai resmi: semua data sebelum waktu ini adalah uji coba dan dihapus sekali dari server
+const RESET_AT = 1796806067776;
+const OFFICIAL = { mamamatcha:['Outlet Parakan'], tahukocek:['Outlet LP'] };
+// Menu bawaan (dipakai hanya kalau server belum punya menu)
+const POWDERS=[['matcha','Matcha'],['strawberry','Straw'],['taro','Taro'],['chocolate','Choco'],['redvelvet','R.Velvet']];
+const MM_RECIPE={'matcha og':{matcha:1},'strawberry cream matcha':{matcha:1,strawberry:1},'matcha cookies':{matcha:1},'choco matcha':{matcha:1,chocolate:1},'matcha cloud':{matcha:1},'honey matcha':{matcha:1},'coconut matcha':{matcha:1},'milk tea':{},'red velvet cloud':{matcha:1,redvelvet:1},'taro punch matcha':{matcha:1,taro:1},'pistachio matcha':{matcha:1},'pure matcha':{matcha:1},'chocolate':{chocolate:1},'strawberry':{strawberry:1},'taro':{taro:1},'red velvet':{redvelvet:1}};
+const DEFAULTS = {
+  mamamatcha: { businessName:'Mamamatcha', ownerWa:'088297788683', pin:'2903', notes:['Less sugar','Less ice','No ice'],
+    menu:[['Matcha OG',13000],['Strawberry Cream Matcha',16000],['Matcha Cookies',16000],['Choco Matcha',16000],['Matcha Cloud',15000],['Honey Matcha',15000],['Coconut Matcha',15000],['Milk Tea',16000],['Red Velvet Cloud',18000],['Taro Punch Matcha',18000],['Pistachio Matcha',18000],['Pure Matcha',10000],['Chocolate',10000],['Strawberry',10000],['Taro',10000],['Red Velvet',10000]]
+      .map(([name,price],i)=>({id:'m'+(i+1), name, price, active:true, recipe:{...(MM_RECIPE[name.toLowerCase()]||{})}})) },
+  tahukocek: { businessName:'Tahu Kocek JIGOR', ownerWa:'088297788683', pin:'2903', notes:['Dibungkus','Makan di sini'], perPorsi:{sterofoam:1, tahu:3},
+    menu:[['Cabe 0','Asin Gurih',0],['Cabe 1','Pedas Santai',1],['Cabe 2','Pedas Nagih',2],['Cabe 3','Pedas Nampol',3],['Cabe 4','Pedas Gila',4],['Cabe 5','Pedas Tobat',5]]
+      .map(([name,label,heat],i)=>({id:'t'+i, name, label, price:10000, heat, active:true})) }
+};
 let CUR='mamamatcha', MODE='today', DATA={}, LOADING=false, LAST=0;
 
 /* ---------- helpers ---------- */
@@ -84,11 +98,43 @@ async function dailyFor(biz,[a,b]){
   const s=await getDocs(query(collection(db,'biz',biz,'daily'), where('date','>=',a), where('date','<=',b)));
   return s.docs.map(d=>d.data());
 }
+/* ---------- mulai resmi: bersihkan data uji coba di server (sekali per usaha) ---------- */
+async function deleteWhere(biz, col, field, cutoff, parts){
+  const ref = parts ? collection(db,'biz',biz,...parts) : collection(db,'biz',biz,col);
+  const snap=await getDocs(query(ref, where(field,'<',cutoff)));
+  for(let i=0;i<snap.docs.length;i+=400){
+    const b=writeBatch(db);
+    snap.docs.slice(i,i+400).forEach(d=>b.delete(d.ref||doc(db,'biz',biz,...(parts||[col]),d.id)));
+    await b.commit();
+  }
+  return snap.docs.length;
+}
+async function ensureOfficial(biz){
+  const cs=await getDoc(doc(db,'biz',biz,'meta','config'));
+  const cfg=cs.exists()?cs.data():null;
+  if(cfg && cfg.resetAt===RESET_AT) return cfg;
+  $('#main').innerHTML=`<div class="card"><b>Menyiapkan ${esc(BIZ[biz].name)} untuk mulai resmi…</b><p class="small muted">Menghapus data uji coba sebelum ${fDT(RESET_AT)}. Tunggu sebentar.</p></div>`;
+  let n=0;
+  for(const [col,f] of [['tx','ts'],['exp','ts'],['shifts','end'],['stocklog','ts'],['daily','updatedAt']]) n+=await deleteWhere(biz,col,f,RESET_AT);
+  const stocks=await getDocs(collection(db,'biz',biz,'outletStock'));
+  const keys=new Set(['outlet-1', ...OFFICIAL[biz].map(slugKey), ...((cfg&&cfg.outlets)||[]).map(slugKey), ...stocks.docs.map(d=>d.data().outletKey).filter(Boolean)]);
+  n+=await deleteWhere(biz,'outletStock','updatedAt',RESET_AT);
+  for(const k of keys) n+=await deleteWhere(biz,null,'ts',RESET_AT,['outlets',k,'inbox']);
+  const base = cfg && Array.isArray(cfg.menu) && cfg.menu.length ? cfg : DEFAULTS[biz];
+  const nc = {businessName:base.businessName||DEFAULTS[biz].businessName, menu:base.menu, notes:base.notes||DEFAULTS[biz].notes,
+    ownerWa:base.ownerWa||DEFAULTS[biz].ownerWa, pin:base.pin||DEFAULTS[biz].pin, outlets:[...OFFICIAL[biz]], resetAt:RESET_AT, updatedAt:Date.now()};
+  if(biz==='tahukocek') nc.perPorsi = base.perPorsi || DEFAULTS.tahukocek.perPorsi;
+  await setDoc(doc(db,'biz',biz,'meta','config'), nc);
+  toast(`${BIZ[biz].name}: ${n} data uji coba dihapus, siap mulai resmi`, 4000);
+  return nc;
+}
+
 window.load=async function load(){
   if(LOADING) return; LOADING=true;
   if(!DATA[CUR]) $('#main').innerHTML='<p class="empty">Memuat data…</p>';
   const rg=range(MODE), other=CUR==='mamamatcha'?'tahukocek':'mamamatcha';
   try{
+    await ensureOfficial(CUR); await ensureOfficial(other);
     const [daily, dailyOther, stockSnap, shiftSnap, cfgSnap] = await Promise.all([
       dailyFor(CUR,rg), dailyFor(other,rg),
       getDocs(collection(db,'biz',CUR,'outletStock')),
@@ -141,6 +187,7 @@ function render(){
     <div class="seg">${modes.map(([k,l])=>`<button class="${MODE===k?'on':''}" onclick="setMode('${k}')">${l}</button>`).join('')}
       <button onclick="load()" title="Muat ulang">↻</button></div>
     <p class="small muted" style="margin:-4px 0 10px">${D.rg[0]===D.rg[1]?fD(D.rg[0]):fD(D.rg[0])+' s/d '+fD(D.rg[1])} · diperbarui ${fDT(LAST)} · gabungan kedua usaha: <b>${rp(r.omzet+ro.omzet)}</b></p>
+    <button class="btn blk" style="margin-bottom:10px" onclick="openEditor()">⚙️ Menu, harga & outlet ${esc(B.name)}</button>
     <div class="stats">
       <div class="stat big"><span>Omzet ${esc(B.name)}</span><b>${rp(r.omzet)}</b></div>
       <div class="stat"><span>Transaksi</span><b>${r.count}</b></div>
@@ -212,6 +259,68 @@ window.askDeleteDevice=(id,outlet)=>{
     }catch(e){ $('#delGo').disabled=false; $('#delGo').textContent='Coba lagi'; toast('Gagal menghapus: '+(e.code||e)); }
   };
 };
+/* ---------- editor menu & pengaturan (langsung berlaku di semua HP) ---------- */
+let ED=null;
+window.openEditor=()=>{
+  const D=DATA[CUR], cfg=D.cfg||DEFAULTS[CUR];
+  ED={menu:JSON.parse(JSON.stringify(cfg.menu||[]))};
+  const mm=CUR==='mamamatcha';
+  sheet(shead(`⚙️ ${esc(BIZ[CUR].name)}`)+`
+    <p class="small muted" style="margin-top:0">Disimpan langsung ke server dan berlaku di semua HP ${esc(BIZ[CUR].name)} begitu HP itu online.</p>
+    <h3 style="margin:12px 0 6px">Outlet <span class="small muted" style="font-weight:400">(satu per baris)</span></h3>
+    <textarea class="inp" id="edOut" rows="3">${esc((cfg.outlets||[]).join('\n'))}</textarea>
+    <p class="small muted" style="margin:4px 0 0">Karyawan memilih sendiri outletnya di HP. Kalau nama outlet diganti, HP outlet itu akan diminta memilih ulang.</p>
+    <h3 style="margin:14px 0 6px">Menu & harga</h3>
+    <div id="edMenu">${ED.menu.map((m,i)=>edRow(m,i)).join('')}</div>
+    <button class="btn sm" onclick="edAdd()">+ Tambah menu</button>
+    ${mm?'':`<h3 style="margin:14px 0 6px">Pemakaian bahan per porsi</h3>
+      <div class="sgrid"><span>Sterofoam (pcs)</span><input class="inp" inputmode="numeric" id="edPpS" value="${cfg.perPorsi?.sterofoam??1}"></div>
+      <div class="sgrid"><span>Tahu (pcs)</span><input class="inp" inputmode="numeric" id="edPpT" value="${cfg.perPorsi?.tahu??3}"></div>`}
+    <h3 style="margin:14px 0 6px">Lainnya</h3>
+    <label class="small muted">Catatan cepat pesanan (pisahkan koma)</label><input class="inp" id="edNotes" value="${esc((cfg.notes||[]).join(', '))}" style="margin-bottom:8px">
+    <label class="small muted">Nomor WA tujuan laporan</label><input class="inp" id="edWa" inputmode="tel" value="${esc(cfg.ownerWa||'')}" style="margin-bottom:8px">
+    <label class="small muted">PIN owner di aplikasi kasir (4–6 angka)</label><input class="inp" id="edPin" inputmode="numeric" value="${esc(cfg.pin||'')}">
+    <button class="btn pri blk" style="margin-top:14px" id="edSave">Simpan & terapkan ke semua outlet</button>`);
+  $('#edSave').onclick=edSave;
+};
+function edRow(m,i){
+  const mm=CUR==='mamamatcha';
+  return `<div class="card" style="padding:10px;margin-bottom:8px" data-i="${i}">
+    <div style="display:flex;gap:6px"><input class="inp e-nm" value="${esc(m.name||'')}" placeholder="Nama menu" style="flex:1.4">
+      ${mm?'':`<input class="inp e-lb" value="${esc(m.label||'')}" placeholder="Rasa" style="flex:1.2">`}</div>
+    <div style="display:flex;gap:6px;margin-top:6px;align-items:center">
+      <input class="inp e-pr" inputmode="numeric" value="${m.price||''}" placeholder="Harga" style="flex:1">
+      ${mm?'':`<span class="small muted">🔥</span><input class="inp e-ht" inputmode="numeric" value="${m.heat??0}" style="width:54px;text-align:center">`}
+      <label class="small" style="display:flex;gap:4px;align-items:center;white-space:nowrap"><input type="checkbox" class="e-ac" ${m.active!==false?'checked':''}>Tampil</label>
+      <button class="btn sm" style="color:#c0354a;background:#fbe9ec" onclick="this.closest('.card').remove()">✕</button></div>
+    ${mm?`<div style="display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin-top:6px">${POWDERS.map(([k,l])=>`<label class="small muted" style="text-align:center">${l}<input class="inp e-rc" data-p="${k}" inputmode="numeric" value="${(m.recipe&&m.recipe[k])||''}" placeholder="0" style="padding:6px;text-align:center"></label>`).join('')}</div>`:''}
+  </div>`;
+}
+window.edAdd=()=>{ const i=ED.menu.length; ED.menu.push({id:(CUR==='mamamatcha'?'m':'t')+Date.now().toString(36)+i, name:'', price:'', active:true, heat:0, recipe:{}}); $('#edMenu').insertAdjacentHTML('beforeend', edRow(ED.menu[i],i)); };
+async function edSave(){
+  const mm=CUR==='mamamatcha', num=v=>parseInt(String(v||'').replace(/\D/g,''))||0;
+  const outlets=[...new Set($('#edOut').value.split('\n').map(x=>x.trim()).filter(Boolean))];
+  if(!outlets.length){ toast('Minimal 1 outlet'); return; }
+  const menu=[];
+  for(const c of document.querySelectorAll('#edMenu .card')){
+    const old=ED.menu[+c.dataset.i]||{}, name=c.querySelector('.e-nm').value.trim(), price=num(c.querySelector('.e-pr').value);
+    if(!name) continue;
+    if(price<=0){ toast(`Harga "${name}" belum diisi`); return; }
+    const it={id:old.id, name, price, active:c.querySelector('.e-ac').checked};
+    if(mm){ it.recipe={}; c.querySelectorAll('.e-rc').forEach(x=>{ const v=num(x.value); if(v>0) it.recipe[x.dataset.p]=v; }); }
+    else { it.label=c.querySelector('.e-lb').value.trim(); it.heat=Math.max(0,Math.min(5,num(c.querySelector('.e-ht').value))); }
+    menu.push(it);
+  }
+  if(!menu.length){ toast('Minimal 1 menu'); return; }
+  const pin=$('#edPin').value.replace(/\D/g,''); if(pin.length<4||pin.length>6){ toast('PIN harus 4–6 angka'); return; }
+  const cfg=DATA[CUR].cfg||{};
+  const nc={...cfg, businessName:cfg.businessName||BIZ[CUR].name, menu, outlets, pin, ownerWa:$('#edWa').value.trim(),
+    notes:$('#edNotes').value.split(',').map(x=>x.trim()).filter(Boolean), resetAt:cfg.resetAt||RESET_AT, updatedAt:Date.now()};
+  if(!mm) nc.perPorsi={sterofoam:num($('#edPpS').value), tahu:num($('#edPpT').value)};
+  $('#edSave').disabled=true; $('#edSave').textContent='Menyimpan…';
+  try{ await setDoc(doc(db,'biz',CUR,'meta','config'), nc); DATA[CUR].cfg=nc; closeSheet(); toast('Tersimpan. Berlaku di semua outlet saat HP online.',3500); render(); }
+  catch(e){ $('#edSave').disabled=false; $('#edSave').textContent='Coba lagi'; toast('Gagal menyimpan: '+(e.code||e)); }
+}
 window.setMode=m=>{ MODE=m; load(); };
 window.showShift=id=>{ const x=DATA[CUR].shifts.find(s=>s.id===id); if(!x) return; sheet(shead('Ringkasan shift')+`<pre>${esc(x.text||'(ringkasan belum lengkap — menunggu isian susu dari outlet)')}</pre>`); };
 
