@@ -82,7 +82,7 @@ const DEFAULT_RECIPES = {
   'taro punch matcha':{matcha:1,taro:1}, 'pistachio matcha':{matcha:1}, 'pure matcha':{matcha:1},
   'chocolate':{chocolate:1}, 'strawberry':{strawberry:1}, 'taro':{taro:1}, 'red velvet':{redvelvet:1}
 };
-const emptyStock = () => ({init:false, qty:{}, low:{}, log:[]});
+const emptyStock = () => ({init:false, qty:{}, low:{}, log:[], sh:{}});
 let STK = load(K.stock, null) || emptyStock();
 const stockItem = id => STOCK_ITEMS.find(x=>x.id===id);
 const stockLow  = id => STK.low[id] ?? stockItem(id).low;
@@ -90,7 +90,13 @@ const stockQty  = id => STK.qty[id] || 0;
 // Naikkan LOW_REV setiap kali batas menipis bawaan diubah: batas yang tersimpan di HP direset ke bawaan baru
 const LOW_REV = 2;
 if((STK.lowRev||1) < LOW_REV){ STK.low={}; STK.lowRev=LOW_REV; save(K.stock,STK); }
-function saveStock(){ if(STK.log.length>300) STK.log=STK.log.slice(-300); return save(K.stock,STK); }
+function saveStock(){
+  if(STK.log.length>300){ // catatan sesudah stok awal/koreksi terakhir tetap disimpan karena dipakai menghitung stok
+    const mb=Math.min(Infinity, ...Object.values(STK.sh||{}).map(x=>x.base?x.base.ts:Infinity));
+    STK.log=[...STK.log.slice(0,-300).filter(l=>l.ts>mb), ...STK.log.slice(-300)];
+  }
+  return save(K.stock,STK);
+}
 const defaultRecipe = name => ({...(DEFAULT_RECIPES[String(name).trim().toLowerCase()]||{})});
 function ensureRecipes(){
   let ch=false;
@@ -108,7 +114,6 @@ function useOf(items){
   });
   return u;
 }
-function applyUse(u, sign){ Object.entries(u).forEach(([k,v])=>{ STK.qty[k]=stockQty(k)+sign*v; }); }
 function sumUse(list){
   const u={};
   list.forEach(t=>Object.entries(t.use||{cup:t.cups}).forEach(([k,v])=>{ u[k]=(u[k]||0)+v; }));
@@ -215,6 +220,7 @@ function setEmployee(){
 let VIEW='kasir';
 function go(v){ VIEW=v; window.scrollTo(0,0); render(); }
 function render(){
+  recalcStock();
   renderHeader();
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on', b.dataset.v===VIEW));
   ({kasir:vKasir, riwayat:vRiwayat, laporan:vLaporan, stok:vStok, atur:vAtur})[VIEW]();
@@ -233,7 +239,7 @@ function vKasir(){
     }).join('')}</div>` + (menu.length?'':'<p class="empty">Belum ada menu aktif.</p>');
 }
 function addItem(id){
-  if(!STK.init){ askInitStock(); return; }
+  if(needStockInit()){ askInitStock(); return; }
   const m=S.menu.find(x=>x.id===id); if(!m) return;
   const ex=CART.find(c=>c.id===id && !c.note);
   if(ex) ex.qty++; else CART.push({key:uid(), id, name:m.name, price:m.price, qty:1, note:''});
@@ -292,7 +298,7 @@ function updChange(){
 function clearCart(){ CART=[]; PAY={method:'Tunai',paid:0}; closeSheet(); render(); }
 function checkout(){
   if(!SESSION.employee){ closeSheet(); pickEmployee(false); return; }
-  if(!STK.init){ closeSheet(); askInitStock(); return; }
+  if(needStockInit()){ closeSheet(); askInitStock(); return; }
   const total=cartTotal(), cups=cartQty();
   if(PAY.method==='Tunai' && PAY.paid && PAY.paid<total){ toast('Uang diterima kurang dari total'); return; }
   const paid = PAY.method==='Tunai' ? (PAY.paid||total) : total;
@@ -301,7 +307,7 @@ function checkout(){
     total, cups, method:PAY.method, paid, change:paid-total, voided:false, use:useOf(CART) };
   TX.push(tx);
   if(!save(K.tx,TX)){ TX.pop(); return; }
-  applyUse(tx.use,-1); saveStock();
+  recalcStock(); saveStock();
   pushTx(tx);
   const ch = tx.change;
   CART=[]; PAY={method:'Tunai',paid:0};
@@ -343,7 +349,7 @@ function doVoid(id){
   const t=TX.find(x=>x.id===id); if(!t) return;
   t.voided=true; t.voidTs=Date.now(); t.voidBy=SESSION.employee||'-';
   save(K.tx,TX);
-  if(t.use){ applyUse(t.use,+1); saveStock(); }
+  recalcStock(); saveStock();
   pushVoid(t); closeSheet(); render(); toast('Transaksi dibatalkan');
 }
 
@@ -541,7 +547,7 @@ function checkPendingSusu(){
     desc:`Shift tanggal <b>${fDate(x.start)}</b> (${esc(x.employee||'-')}) ditutup otomatis karena ganti hari. Berapa susu yang habis di shift itu?`,
     onOk:v=>{
       x.text=shiftText(x.start,x.end,true,v).text;
-      recordSusu(v, x.end, x.employee);
+      recordSusu(v, x.end, x.employee, x.outlet);
       x.susu=v; x.needsSusu=false; save(K.shifts,SHIFTS); pushShift(x);
       closeSheet(); render(); checkPendingSusu();
     }});
@@ -552,6 +558,8 @@ function dismissAutoShift(id){ const x=SHIFTS.find(s=>s.id===id); if(!x) return;
 /* ================= STOK (tampilan) ================= */
 const STOCK_LOG_LABEL = {init:'Stok awal', adjust:'Koreksi stok', in:'Stok masuk', usage:'Pemakaian susu'};
 function stockBanner(){
+  if(!STK.init && !needStockInit()) return `<div class="notice warn">Stok untuk <b>${esc(S.deviceOutlet)}</b> belum diisi, jadi sisa stok tidak dihitung. Penjualan tetap bisa dicatat.
+    <div style="margin-top:8px"><button class="btn sm" onclick="openStockForm('init')">Isi stok awal 🔒</button></div></div>`;
   if(!STK.init) return `<div class="notice bad">Stok awal belum diisi. Penjualan bisa dimulai setelah owner mengisi stok awal.
     <div style="margin-top:8px"><button class="btn sm pri" onclick="openStockForm('init')">Isi stok awal 🔒</button></div></div>`;
   const low=STOCK_ITEMS.filter(x=>stockQty(x.id)<=stockLow(x.id));
@@ -560,6 +568,7 @@ function stockBanner(){
 }
 function askInitStock(){
   sheet(shead('Stok awal belum diisi')+`<p>Sebelum mulai berjualan, isi dulu jumlah stok awal semua bahan. Bagian ini memerlukan PIN owner.</p>
+    <p class="small muted">Kalau stok outlet ini sudah diisi owner atau HP lain, nyalakan internet sebentar. Stok akan terambil otomatis.</p>
     <button class="btn pri blk" onclick="openStockForm('init')">Isi stok awal 🔒</button>`);
 }
 function vStok(){
@@ -571,7 +580,8 @@ function vStok(){
   }).join('');
   const logs=[...STK.log].sort((a,b)=>b.ts-a.ts).slice(0,30);
   $('#main').innerHTML = (STK.init?'':`<div class="notice bad">Stok awal belum diisi. Isi semua bahan dulu sebelum mulai berjualan.</div>`) + `
-    <div class="card"><div class="row" style="margin-bottom:4px"><b class="grow">Stok ${esc(S.deviceOutlet)}</b></div>${rows}</div>
+    <div class="card"><div class="row" style="margin-bottom:4px"><b class="grow">Stok ${esc(S.deviceOutlet)}</b></div>${rows}
+      <p class="small muted" style="margin:8px 0 0">Gabungan semua HP di outlet ini. Penjualan dari HP lain masuk saat kedua HP online.</p></div>
     <div style="display:flex;gap:8px;margin-bottom:6px">
       ${STK.init
         ? `<button class="btn pri" style="flex:1" onclick="openAddStock()">+ Tambah stok</button>`
@@ -657,9 +667,13 @@ function saveStockForm(mode){
     qty[x.id]=parseInt(raw.replace(/[^\d-]/g,''))||0;
     low[x.id]=parseInt($(`[data-l="${x.id}"]`).value.replace(/\D/g,''))||0;
   }
-  STK.qty=qty; STK.low=low; STK.init=true;
-  STK.log.push({id:uid(), ts:Date.now(), type:mode, by:SESSION.employee||'Owner', changes:{...qty}, note:($('#stNote')||{}).value?.trim()||''});
-  saveStock(); pushStockLog(STK.log[STK.log.length-1]); closeSheet(); render(); toast(mode==='init'?'Stok awal disimpan, siap berjualan':'Stok dikoreksi');
+  const id=uid(), ts=Date.now(), by=SESSION.employee||'Owner', note=($('#stNote')||{}).value?.trim()||'';
+  const b={id, ts, type:mode, qty, low, by, note};
+  takeBase(outletKey(), b); STK.low=low;
+  const entry={id, ts, type:mode, by, changes:{...qty}, note, outlet:S.deviceOutlet};
+  STK.log.push(entry);
+  recalcStock(); saveStock(); syncPushMany([baseItem(S.deviceOutlet,b), logItem(entry), stockItemDoc()]);
+  closeSheet(); render(); toast(mode==='init'?'Stok awal disimpan, siap berjualan':'Stok dikoreksi');
 }
 // Tambah stok (tanpa PIN): isi hanya bahan yang datang
 function openAddStock(){
@@ -674,9 +688,8 @@ function saveAddStock(){
   const add={};
   STOCK_ITEMS.forEach(x=>{ const v=parseInt(($(`[data-a="${x.id}"]`).value||'').replace(/\D/g,''))||0; if(v>0) add[x.id]=v; });
   if(!Object.keys(add).length){ toast('Isi minimal satu bahan'); return; }
-  applyUse(add,+1);
-  STK.log.push({id:uid(), ts:Date.now(), type:'in', by:SESSION.employee||'-', changes:add, note:$('#stNote').value.trim()});
-  saveStock(); pushStockLog(STK.log[STK.log.length-1]); closeSheet(); render();
+  STK.log.push({id:uid(), ts:Date.now(), type:'in', by:SESSION.employee||'-', changes:add, note:$('#stNote').value.trim(), outlet:S.deviceOutlet});
+  recalcStock(); saveStock(); pushStockLog(STK.log[STK.log.length-1]); closeSheet(); render();
   toast('Stok ditambahkan: '+Object.entries(add).map(([k,v])=>`${stockItem(k).name} +${v}`).join(', '), 3000);
 }
 // Pertanyaan pemakaian susu (dipakai saat tutup shift & setelah tutup otomatis)
@@ -700,11 +713,10 @@ function submitSusu(){
   }
   const cb=SUSU_CB; SUSU_CB=null; cb && cb(v);
 }
-function recordSusu(v, ts, by){
+function recordSusu(v, ts, by, outlet=S.deviceOutlet){
   const ch={}; Object.entries(v).forEach(([k,n])=>{ ch[k]=-n; });
-  applyUse(v,-1);
-  STK.log.push({id:uid(), ts, type:'usage', by:by||'-', changes:ch});
-  saveStock(); pushStockLog(STK.log[STK.log.length-1], ts);
+  STK.log.push({id:uid(), ts, type:'usage', by:by||'-', changes:ch, outlet:outlet||S.deviceOutlet});
+  recalcStock(); saveStock(); pushStockLog(STK.log[STK.log.length-1], ts);
 }
 
 /* ================= PENGATURAN ================= */
@@ -935,16 +947,88 @@ const tag = o => clean({...o, outletKey:outletKey(), deviceId:DEVICE_ID});
 const txItem    = t => ({path:bizPath('tx',t.id), data:tag({...t, voidBy:undefined})});
 const expItem   = e => ({path:bizPath('exp',e.id), data:tag(e)});
 const shiftItem = x => ({path:bizPath('shifts',x.id), data:tag(x)});
-function logItem(l){ if(!l.id) l.id=uid(); return {path:bizPath('stocklog',l.id), data:tag({...l, outlet:S.deviceOutlet})}; }
-function stockItemDoc(){
-  // HP yang belum mengisi stok (mis. HP owner) tidak mengirim stok, supaya tidak menimpa stok outlet
-  if(!STK.init) return null;
-  return {path:bizPath('outletStock',`${outletKey()}_${DEVICE_ID}`), data:clean({outlet:S.deviceOutlet, outletKey:outletKey(), deviceId:DEVICE_ID, init:!!STK.init,
-    items:STOCK_ITEMS.map(x=>({id:x.id, name:x.name, unit:x.unit, qty:stockQty(x.id), low:stockLow(x.id)})), updatedAt:Date.now()})};
+function logItem(l){ if(!l.id) l.id=uid(); return {path:bizPath('stocklog',l.id), data:tag({...l, outlet:l.outlet||S.deviceOutlet})}; }
+/* ---------- STOK BERSAMA PER OUTLET ----------
+   Stok satu outlet = angka stok awal/koreksi terakhir (dari HP mana pun atau dashboard)
+   + perubahan sesudahnya dari HP ini + dari HP lain di outlet yang sama + kiriman stok owner.
+   Setiap HP mengirim jumlah perubahannya sendiri (d) sejak stok awal/koreksi itu. */
+const shOf = (k=outletKey()) => { STK.sh=STK.sh||{}; return STK.sh[k] || (STK.sh[k]={base:null, peers:{}, inboxTs:0}); };
+const sameOutlet = (o,k) => slugKey(o||S.deviceOutlet)===k;
+// Outlet resmi wajib isi stok awal sebelum berjualan; "outlet lain" (event) boleh tanpa stok
+const needStockInit = () => !STK.init && S.outlets.includes(S.deviceOutlet);
+function zeroD(){ const d={}; STOCK_ITEMS.forEach(x=>{ d[x.id]=0; }); return d; }
+function addTo(q,u,sign=1){ Object.entries(u||{}).forEach(([i,v])=>{ q[i]=(q[i]||0)+sign*(+v||0); }); return q; }
+function ownDelta(k, since){   // perubahan stok dari HP ini sendiri (penjualan, batal, tambah stok, pemakaian susu)
+  const d=zeroD();
+  TX.forEach(t=>{
+    if(!t.use || !sameOutlet(t.outlet,k)) return;
+    if(t.ts>since) addTo(d,t.use,-1);
+    if(t.voided && (t.voidTs||t.ts)>since) addTo(d,t.use,+1);
+  });
+  STK.log.forEach(l=>{ if(!l.src && (l.type==='in'||l.type==='usage') && sameOutlet(l.outlet,k) && l.ts>since) addTo(d,l.changes); });
+  return d;
 }
-function usageLogsBetween(a,b){   // pemakaian manual (mis. susu) yang dicatat di riwayat stok
+function inboxDelta(k, since){ // stok tambahan yang dikirim owner dari dashboard
+  const d={};
+  STK.log.forEach(l=>{ if(l.src==='inbox' && l.type==='in' && l.ok===k && l.ts>since) addTo(d,l.changes); });
+  return d;
+}
+function calcQty(k){
+  const sh=shOf(k), b=sh.base; if(!b) return null;
+  const q=addTo({...b.qty}, ownDelta(k,b.ts));
+  addTo(q, inboxDelta(k,b.ts));
+  Object.entries(sh.peers||{}).forEach(([dev,p])=>{ if(dev!==DEVICE_ID && p.baseId===b.id) addTo(q,p.d); });
+  return q;
+}
+function recalcStock(){
+  if(!S.deviceOutlet){ STK.init=false; STK.qty={}; return; }
+  const q=calcQty(outletKey());
+  STK.init=!!q; STK.qty=q||{};
+}
+// Pakai angka stok awal/koreksi yang paling baru
+function takeBase(k, b){
+  if(!b || !b.id || !b.qty) return false;
+  const sh=shOf(k);
+  if(sh.base && (sh.base.id===b.id || (sh.base.ts||0)>=(b.ts||0))) return false;
+  sh.base={id:b.id, ts:b.ts||Date.now(), type:b.type||'init', qty:{...b.qty}, by:b.by||'-'};
+  if(b.low) STK.low={...STK.low, ...b.low};
+  return true;
+}
+const baseItem = (outlet,b) => ({path:bizPath('outlets',slugKey(outlet),'stockbase',b.id), data:clean({...b, outlet, outletKey:slugKey(outlet), deviceId:DEVICE_ID})});
+function stockItemDoc(outlet=S.deviceOutlet){
+  // HP yang belum punya stok awal untuk outlet ini (mis. HP owner) tidak mengirim stok
+  if(!outlet) return null;
+  const k=slugKey(outlet), b=shOf(k).base;
+  if(!b) return null;
+  const q=calcQty(k)||{};
+  return {path:bizPath('outletStock',`${k}_${DEVICE_ID}`), data:clean({outlet, outletKey:k, deviceId:DEVICE_ID, init:true, baseId:b.id, baseTs:b.ts, d:ownDelta(k,b.ts),
+    items:STOCK_ITEMS.map(x=>({id:x.id, name:x.name, unit:x.unit, qty:q[x.id]||0, low:stockLow(x.id)})), updatedAt:Date.now()})};
+}
+function refreshStockView(){ recalcStock(); if(['kasir','stok'].includes(VIEW)) render(); else renderHeader(); }
+// Stok awal/koreksi terbaru untuk outlet ini (dari HP lain atau dashboard)
+function onBase(b, k){
+  if(!b || !b.id) return;
+  if(!takeBase(k, b)) return;
+  if(!STK.log.some(l=>l.id===b.id))
+    STK.log.push({id:b.id, ts:b.ts, type:b.type==='adjust'?'adjust':'init', by:b.by||'-', changes:{...b.qty}, note:b.note||'', outlet:b.outlet||S.deviceOutlet, src:'base', ok:k});
+  saveStock();
+  if(k===outletKey()){
+    syncPushMany([stockItemDoc()]);   // kirim ulang perubahan HP ini terhadap angka acuan yang baru
+    refreshStockView();
+    if(b.deviceId!==DEVICE_ID) toast(`Stok ${esc(S.deviceOutlet)} diperbarui (${b.type==='adjust'?'koreksi':'stok awal'} oleh ${esc(b.by||'-')})`, 3000);
+  }
+}
+// Perubahan stok dari HP lain di outlet yang sama
+function onPeers(list, k){
+  const sh=shOf(k), peers={};
+  (list||[]).forEach(p=>{ if(p && p.deviceId && p.deviceId!==DEVICE_ID && p.baseId) peers[p.deviceId]={baseId:p.baseId, d:p.d||{}, at:p.updatedAt||0}; });
+  if(JSON.stringify(peers)===JSON.stringify(sh.peers||{})) return;
+  sh.peers=peers; save(K.stock,STK);
+  if(k===outletKey()) refreshStockView();
+}
+function usageLogsBetween(a,b,outlet){   // pemakaian manual (mis. susu) yang dicatat di riwayat stok
   const u={};
-  STK.log.filter(l=>l.type==='usage' && l.ts>=a && l.ts<b).forEach(l=>Object.entries(l.changes||{}).forEach(([k,v])=>{ u[k]=(u[k]||0)-v; }));
+  STK.log.filter(l=>l.type==='usage' && l.ts>=a && l.ts<b && (!outlet || sameOutlet(l.outlet,slugKey(outlet)))).forEach(l=>Object.entries(l.changes||{}).forEach(([k,v])=>{ u[k]=(u[k]||0)-v; }));
   return u;
 }
 // Ringkasan harian HP ini — owner membaca ringkasan ini, bukan semua transaksi (hemat kuota gratis)
@@ -954,7 +1038,7 @@ function dayItem(ts, outlet=S.deviceOutlet){
   TX=TX.filter(t=>(t.outlet||outlet)===outlet); EXP=EXP.filter(e=>(e.outlet||outlet)===outlet);
   try{ r=summarize(a,a+DAY); } finally { TX=allTX; EXP=allEXP; }
   const use=sumUse(r.list), key=slugKey(outlet);
-  Object.entries(usageLogsBetween(a,a+DAY)).forEach(([k,v])=>{ use[k]=(use[k]||0)+v; });
+  Object.entries(usageLogsBetween(a,a+DAY,outlet)).forEach(([k,v])=>{ use[k]=(use[k]||0)+v; });
   return {path:bizPath('daily',`${dayKey(a)}_${key}_${DEVICE_ID}`), data:clean({
     date:dayKey(a), outlet, outletKey:key, deviceId:DEVICE_ID, unit:UNIT_LABEL,
     omzet:r.omzet, count:r.count, cups:r.cups, voided:r.voided, byMethod:r.byMethod,
@@ -964,10 +1048,10 @@ function dayItem(ts, outlet=S.deviceOutlet){
     use, updatedAt:Date.now()})};
 }
 const pushTx    = t => syncPushMany([txItem(t), dayItem(t.ts, t.outlet||S.deviceOutlet), stockItemDoc()]);
-const pushVoid  = t => syncPushMany([{path:bizPath('tx',t.id), data:{voided:true, voidTs:t.voidTs}}, dayItem(t.ts, t.outlet||S.deviceOutlet), stockItemDoc()]);
+const pushVoid  = t => syncPushMany([{path:bizPath('tx',t.id), data:{voided:true, voidTs:t.voidTs}}, dayItem(t.ts, t.outlet||S.deviceOutlet), stockItemDoc(t.outlet||S.deviceOutlet)]);
 const pushExp   = e => syncPushMany([expItem(e), dayItem(e.ts, e.outlet||S.deviceOutlet)]);
 const pushShift = x => syncPush(shiftItem(x).path, shiftItem(x).data);
-const pushStockLog = (l, dayTs) => syncPushMany([logItem(l), stockItemDoc(), ...(dayTs?[dayItem(dayTs)]:[])]);
+const pushStockLog = (l, dayTs) => syncPushMany([logItem(l), stockItemDoc(l.outlet||S.deviceOutlet), ...(dayTs?[dayItem(dayTs, l.outlet||S.deviceOutlet)]:[])]);
 const pushStock = () => syncPushMany([stockItemDoc()]);
 
 // Menu & pengaturan bersama: hanya HP yang login owner yang boleh mengirim
@@ -989,34 +1073,27 @@ function applyConfig(cfg){
   ensureOutlet();
 }
 // Kiriman stok dari owner (dashboard) untuk outlet HP ini
-const inboxSince = () => STK.inboxTs || 0;
-function usedSince(ts){
-  const u=sumUse(TX.filter(t=>!t.voided && t.ts>ts));
-  Object.entries(usageLogsBetween(ts+1, Infinity)).forEach(([k,v])=>{ u[k]=(u[k]||0)+v; });
-  return u;
-}
+const inboxSince = () => shOf().inboxTs || 0;
 function applyInbox(ev){
   STK.inboxIds=STK.inboxIds||[];
   if(!ev || !ev.id || STK.inboxIds.includes(ev.id)) return;
-  const ch=ev.changes||{};
-  if(ev.type==='in') applyUse(ch,+1);
-  else { // stok awal / koreksi dari owner: angka owner dikurangi yang sudah terjual di HP ini sesudahnya
-    const used=usedSince(ev.ts||0);
-    Object.entries(ch).forEach(([k,v])=>{ STK.qty[k]=(+v||0)-(used[k]||0); });
-    if(ev.low) STK.low={...STK.low, ...ev.low};
-    STK.init=true;
-  }
-  const entry={id:ev.id, ts:ev.ts||Date.now(), type:ev.type, by:'Owner (jarak jauh)', changes:ch, note:ev.note||''};
-  STK.log.push(entry);
+  const k=ev._ok||outletKey(), ch=ev.changes||{}, sh=shOf(k), by='Owner (jarak jauh)', ts=ev.ts||Date.now();
+  const entry={id:ev.id, ts, type:ev.type, by, changes:ch, note:ev.note||'', src:'inbox', ok:k, outlet:k===outletKey()?S.deviceOutlet:(ev.outlet||'')};
+  let fresh=true;
+  if(ev.type!=='in') fresh=takeBase(k, {id:ev.id, ts, type:ev.type, qty:ch, low:ev.low, by});  // stok awal / koreksi dari owner
+  if(fresh && !STK.log.some(l=>l.id===ev.id)) STK.log.push(entry);
   STK.inboxIds=[...STK.inboxIds, ev.id].slice(-300);
-  STK.inboxTs=Math.max(STK.inboxTs||0, ev.ts||0);
-  saveStock(); pushStockLog(entry); render();
-  toast(ev.type==='in'?'Owner menambahkan stok':'Owner mengatur stok outlet ini', 3000);
+  sh.inboxTs=Math.max(sh.inboxTs||0, ts);
+  saveStock();
+  if(k===outletKey()){
+    syncPushMany([stockItemDoc()]); refreshStockView();
+    if(fresh) toast(ev.type==='in'?'Owner menambahkan stok':'Owner mengatur stok outlet ini', 3000);
+  }
 }
 function initialUpload(){
   let ch=false; STK.log.forEach(l=>{ if(!l.id){ l.id=uid(); ch=true; } }); if(ch) saveStock();
   const days=new Map([...TX, ...EXP].map(x=>{ const o=x.outlet||S.deviceOutlet; return [sod(x.ts)+'|'+o, [sod(x.ts), o]]; }));
-  syncPushMany([...TX.map(txItem), ...EXP.map(expItem), ...SHIFTS.map(shiftItem), ...STK.log.map(logItem), ...[...days.values()].map(([d,o])=>dayItem(d,o)), stockItemDoc()]);
+  syncPushMany([...TX.map(txItem), ...EXP.map(expItem), ...SHIFTS.map(shiftItem), ...STK.log.filter(l=>!l.src).map(logItem), ...[...days.values()].map(([d,o])=>dayItem(d,o)), stockItemDoc()]);
 }
 function onSyncStatus(st){
   SYNC_STATE=st; renderSyncBadge();
@@ -1093,7 +1170,7 @@ function setDeviceRole(role){
   toast(role==='owner'?'HP ini ditandai HP owner — data uji coba tidak dikirim':'HP ini ditandai HP outlet', 3000);
   const c=document.getElementById('syncCard'); if(c) c.outerHTML=syncCardHtml();
 }
-window.SYNC_APP = { biz:BIZ, prefix:PFX, outletKey, inboxSince, onInbox:applyInbox, onConfig:applyConfig, onStatus:onSyncStatus, initialUpload, toast, onOwnerLogin:()=>askDeviceRole(false) };
+window.SYNC_APP = { biz:BIZ, prefix:PFX, outletKey, inboxSince, onInbox:applyInbox, onBase, onPeers, onConfig:applyConfig, onStatus:onSyncStatus, initialUpload, toast, onOwnerLogin:()=>askDeviceRole(false) };
 window.addEventListener('online', renderSyncBadge); window.addEventListener('offline', renderSyncBadge);
 
 
@@ -1105,7 +1182,7 @@ function officialReset(){
   try{ if(+localStorage.getItem(PFX+'reset_at')===RESET_AT) return; }catch(e){ return; }
   TX=TX.filter(t=>t.ts>=RESET_AT); EXP=EXP.filter(e=>e.ts>=RESET_AT); SHIFTS=SHIFTS.filter(x=>(x.end||0)>=RESET_AT);
   const keepStock = STK.init && STK.log.some(l=>l.ts>=RESET_AT && (l.type==='init'||l.type==='adjust'));
-  if(!keepStock){ STK=emptyStock(); STK.inboxTs=RESET_AT; }
+  if(!keepStock){ STK=emptyStock(); }
   if((SESSION.shiftStart||0)<RESET_AT) SESSION.shiftStart=RESET_AT;
   S.outlets=[...OFFICIAL_OUTLETS]; if(!S.outlets.includes(S.deviceOutlet)) S.deviceOutlet='';
   CART=[];
@@ -1155,9 +1232,35 @@ function migrateOutlet1(){
   try{ localStorage.setItem(PFX+'mig_o1','1'); }catch(e){}
 }
 
+// Pindah dari stok per HP ke stok bersama per outlet (sekali). Stok awal/koreksi terakhir di HP ini jadi angka acuan.
+function migrateShared(){
+  try{ if(localStorage.getItem(PFX+'mig_sh')) return; }catch(e){ return; }
+  const k=outletKey();
+  STK.log.forEach(l=>{
+    if(!l.src && l.by==='Owner (jarak jauh)'){ l.src='inbox'; l.ok=k; }
+    if(!l.outlet && S.deviceOutlet) l.outlet=S.deviceOutlet;
+  });
+  if(S.deviceOutlet){
+    const sh=shOf(k); sh.inboxTs=Math.max(sh.inboxTs||0, STK.inboxTs||0);
+    const last=STK.log.filter(l=>(l.type==='init'||l.type==='adjust') && l.ts>=RESET_AT).sort((a,b)=>b.ts-a.ts)[0];
+    if(STK.init && last){
+      const b={id:last.id||uid(), ts:last.ts, type:last.type, qty:{...last.changes}, by:last.by||'-', note:last.note||''};
+      if(takeBase(k,b)) syncPushMany([baseItem(S.deviceOutlet,b), stockItemDoc()]);
+    }
+  }
+  try{ // kiriman owner tidak perlu dikirim balik oleh tiap HP (dulu bisa ditolak server karena sudah ada)
+    const own=new Set(STK.log.filter(l=>l.src).map(l=>l.id));
+    const q=JSON.parse(localStorage.getItem(PFX+'syncq')||'[]').filter(x=>!(x.path.includes('/stocklog/') && own.has(x.path.split('/').pop())));
+    localStorage.setItem(PFX+'syncq', JSON.stringify(q));
+  }catch(e){}
+  delete STK.inboxTs; recalcStock(); saveStock();
+  try{ localStorage.setItem(PFX+'mig_sh','1'); }catch(e){}
+}
+
 /* ================= START ================= */
 officialReset();
 migrateOutlet1();
+migrateShared();
 autoCloseShift();
 render();
 setInterval(checkNewDay, 30000);

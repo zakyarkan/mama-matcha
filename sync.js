@@ -6,7 +6,7 @@
 import {
   initializeApp, getAuth, signInAnonymously, onAuthStateChanged, GoogleAuthProvider,
   signInWithPopup, signInWithRedirect, getRedirectResult, signOut,
-  getFirestore, doc, collection, setDoc, query, where, onSnapshot
+  getFirestore, doc, collection, setDoc, query, where, orderBy, limit, onSnapshot
 } from './firebase.js';
 
 const FIREBASE_CONFIG = {
@@ -72,7 +72,7 @@ async function flush(){
 }
 
 /* ---------- terima data dari server ---------- */
-let unsubCfg=null, unsubInbox=null, inboxKey='';
+let unsubCfg=null, unsubInbox=null, unsubBase=null, unsubPeers=null, inboxKey='';
 function subscribe(){
   if(!ST.user) return;
   if(!unsubCfg){
@@ -82,14 +82,21 @@ function subscribe(){
   }
   const key=A.outletKey();
   if(key!==inboxKey){
-    if(unsubInbox) unsubInbox();
+    [unsubInbox, unsubBase, unsubPeers].forEach(f=>f && f());
     inboxKey=key;
     unsubInbox=onSnapshot(query(collection(db,'biz',A.biz,'outlets',key,'inbox'), where('ts','>=',A.inboxSince())),
-      s=>s.docChanges().forEach(c=>{ if(c.type==='added') A.onInbox({...c.doc.data(), id:c.doc.id}); }),
+      s=>s.docChanges().forEach(c=>{ if(c.type==='added') A.onInbox({...c.doc.data(), id:c.doc.id, _ok:key}); }),
       e=>console.warn('[sync] inbox', e && e.code));
+    // Stok bersama per outlet: stok awal/koreksi terbaru + perubahan dari HP lain di outlet yang sama
+    unsubBase = A.onBase ? onSnapshot(query(collection(db,'biz',A.biz,'outlets',key,'stockbase'), orderBy('ts','desc'), limit(1)),
+      s=>s.docs.forEach(d=>A.onBase({...d.data(), id:d.id}, key)),
+      e=>console.warn('[sync] stockbase', e && e.code)) : null;
+    unsubPeers = A.onPeers ? onSnapshot(query(collection(db,'biz',A.biz,'outletStock'), where('outletKey','==',key)),
+      s=>A.onPeers(s.docs.map(d=>d.data()), key),
+      e=>console.warn('[sync] outletStock', e && e.code)) : null;
   }
 }
-function unsubscribeAll(){ if(unsubCfg) unsubCfg(); if(unsubInbox) unsubInbox(); unsubCfg=unsubInbox=null; inboxKey=''; }
+function unsubscribeAll(){ [unsubCfg, unsubInbox, unsubBase, unsubPeers].forEach(f=>f && f()); unsubCfg=unsubInbox=unsubBase=unsubPeers=null; inboxKey=''; }
 
 /* ---------- login ---------- */
 const isOwnerUser = u => !!(u && !u.isAnonymous && u.email && OWNER_EMAILS.includes(u.email.toLowerCase()));

@@ -44,14 +44,20 @@ service cloud.firestore {
         allow create: if signedIn() && validBiz(biz);
         allow read, update, delete: if isOwner();
       }
-      // Ringkasan harian per HP & posisi stok per outlet (ditimpa terus oleh HP kasir)
+      // Ringkasan harian per HP (ditimpa terus oleh HP kasir)
       match /daily/{id} {
         allow create, update: if signedIn() && validBiz(biz);
         allow read, delete: if isOwner();
       }
+      // Stok per HP: semua HP di outlet yang sama saling membaca supaya stoknya digabung
       match /outletStock/{outlet} {
-        allow create, update: if signedIn() && validBiz(biz);
-        allow read, delete: if isOwner();
+        allow create, update, read: if signedIn() && validBiz(biz);
+        allow delete: if isOwner();
+      }
+      // Stok awal / koreksi terakhir tiap outlet (dari HP outlet atau dashboard)
+      match /outlets/{outlet}/stockbase/{id} {
+        allow create, update, read: if signedIn() && validBiz(biz);
+        allow delete: if isOwner();
       }
       // Kiriman stok dari owner ke outlet: HP kasir membaca, hanya owner yang menulis
       match /outlets/{outlet}/inbox/{id} {
