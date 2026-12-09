@@ -169,9 +169,14 @@ function renderHeader(){
 }
 
 function pickEmployee(closable){
-  sheet(shead('Siapa yang jaga?', closable)+`<p class="muted small" style="margin-top:0">Ketik namamu. Setiap transaksi akan tercatat atas nama ini.</p>
+  const outs=S.outlets||[];
+  const cur = outletValid() ? S.deviceOutlet : (outs.length===1 ? outs[0] : '');
+  sheet(shead('Siapa yang jaga?', closable)+`<p class="muted small" style="margin-top:0">Ketik namamu dan pilih outlet tempatmu jaga. Setiap transaksi akan tercatat atas nama & outlet ini.</p>
     <form onsubmit="event.preventDefault();setEmployee()">
-      <input class="inp" id="empInput" placeholder="Nama karyawan" autocomplete="off" autocapitalize="words" maxlength="30" value="${closable?esc(SESSION.employee):''}" style="margin-bottom:10px">
+      <label class="field"><span>Nama</span>
+        <input class="inp" id="empInput" placeholder="Nama karyawan" autocomplete="off" autocapitalize="words" maxlength="30" value="${closable?esc(SESSION.employee):''}"></label>
+      <label class="field"><span>Outlet</span>
+        <select class="inp" id="empOutlet">${cur?'':'<option value="">— pilih outlet —</option>'}${outs.map(o=>`<option ${o===cur?'selected':''}>${esc(o)}</option>`).join('')}</select></label>
       <button class="btn pri blk" type="submit">Mulai jaga</button>
     </form>`, {locked:!closable});
   setTimeout(()=>{ const el=$('#empInput'); if(el){ el.focus(); el.select(); } },150);
@@ -179,9 +184,11 @@ function pickEmployee(closable){
 // Rapikan nama supaya "andi", "ANDI " dan "Andi" tercatat sebagai orang yang sama di laporan
 function cleanName(n){ return String(n||'').replace(/\s+/g,' ').trim().toLowerCase().replace(/(^|\s)\S/g, c=>c.toUpperCase()); }
 function setEmployee(){
-  const n=cleanName($('#empInput').value);
+  const n=cleanName($('#empInput').value), o=($('#empOutlet')||{}).value||'';
   if(n.length<2){ toast('Ketik nama karyawan dulu'); $('#empInput').focus(); return; }
-  SESSION.employee=n; save(K.session,SESSION); closeSheet(); render(); toast('Halo, '+n+' 👋');
+  if(!o){ toast('Pilih outlet dulu'); $('#empOutlet').focus(); return; }
+  if(o!==S.deviceOutlet) setOutlet(o, true);
+  SESSION.employee=n; save(K.session,SESSION); closeSheet(); render(); toast('Halo, '+n+' 👋 · '+S.deviceOutlet);
   checkPendingSusu();
 }
 
@@ -1121,7 +1128,7 @@ autoCloseShift();
 render();
 setInterval(checkNewDay, 30000);
 document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible') checkNewDay(); });
-if(!ensureOutlet()){ if(!SESSION.employee) pickEmployee(false); else checkPendingSusu(); }
+if(!SESSION.employee) pickEmployee(false); else if(!ensureOutlet()) checkPendingSusu();
 if('serviceWorker' in navigator && location.protocol.startsWith('http')){
   window.addEventListener('load', ()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
 }
