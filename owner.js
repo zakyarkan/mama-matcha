@@ -42,6 +42,13 @@ const DEFAULTS = {
     menu:[['Cabe 0','Asin Gurih',0],['Cabe 1','Pedas Santai',1],['Cabe 2','Pedas Nagih',2],['Cabe 3','Pedas Nampol',3],['Cabe 4','Pedas Gila',4],['Cabe 5','Pedas Tobat',5]]
       .map(([name,label,heat],i)=>({id:'t'+i, name, label, price:10000, heat, active:true})) }
 };
+/* ---------- pasang dashboard sebagai aplikasi (Chrome) ---------- */
+let INSTALL=null;
+window.addEventListener('beforeinstallprompt', e=>{ e.preventDefault(); INSTALL=e; const b=document.getElementById('instBtn'); if(b) b.style.display=''; });
+window.addEventListener('appinstalled', ()=>{ INSTALL=null; document.getElementById('instBtn').style.display='none'; toast('Dashboard terpasang. Buka dari layar utama.',3500); });
+document.getElementById('instBtn').onclick=()=>{ if(!INSTALL) return; INSTALL.prompt(); INSTALL.userChoice.finally(()=>{ INSTALL=null; document.getElementById('instBtn').style.display='none'; }); };
+if('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(()=>{});
+
 let CUR='mamamatcha', MODE='today', DATA={}, LOADING=false, LAST=0;
 
 /* ---------- helpers ---------- */
