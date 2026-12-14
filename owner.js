@@ -375,6 +375,7 @@ function render(){
     <div style="display:grid;grid-template-columns:1fr auto;gap:8px;margin-bottom:10px">
       <button class="btn" onclick="openEditor()">⚙️ Menu, harga & outlet ${esc(B.name)}</button>
       <button class="btn pri" onclick="openExport()">📥 Export Excel</button></div>
+    <button class="btn blk" style="margin-bottom:10px" onclick="openEmployees()">👥 Atur karyawan (kedua usaha)</button>
     <div class="stats">
       <div class="stat big"><span>Omzet ${esc(B.name)}</span><b>${rp(r.omzet)}</b></div>
       <div class="stat"><span>Transaksi</span><b>${r.count}</b></div>
@@ -452,6 +453,42 @@ window.askDeleteDevice=(id,outlet)=>{
 };
 /* ---------- editor menu & pengaturan (langsung berlaku di semua HP) ---------- */
 let ED=null;
+/* ---------- karyawan: satu daftar untuk kedua usaha ---------- */
+let EMP=[];
+const empRow=(n,i)=>`<div class="erow" style="display:flex;gap:8px;margin-bottom:8px"><input class="inp e-emp" data-i="${i}" value="${esc(n)}" placeholder="Nama karyawan" maxlength="20" style="flex:1"><button class="btn sm" title="Hapus" onclick="this.parentElement.remove()">✕</button></div>`;
+window.openEmployees=async()=>{
+  sheet(shead('👥 Karyawan')+'<p class="muted small">Memuat…</p>');
+  try{
+    const snaps=await Promise.all(Object.keys(BIZ).map(b=>getDoc(doc(db,'biz',b,'meta','config'))));
+    const seen=new Set(); EMP=[];
+    snaps.forEach(s=>((s.exists()&&s.data().employees)||[]).forEach(n=>{ const k=n.toLowerCase(); if(!seen.has(k)){ seen.add(k); EMP.push(n); } }));
+    if(!EMP.length) EMP=[...DEFAULT_EMP];
+  }catch(e){ closeSheet(); toast('Gagal memuat: '+(e.code||e)); return; }
+  sheet(shead('👥 Karyawan')+`
+    <p class="small muted" style="margin-top:0">Satu daftar untuk <b>Mamamatcha & Tahu Kocek</b>. Karyawan memilih namanya sendiri di HP setiap hari, jadi karyawan yang bergantian jaga matcha dan tahu kocek cukup didaftarkan sekali di sini.</p>
+    <div id="empList">${EMP.map(empRow).join('')}</div>
+    <button class="btn sm" onclick="document.getElementById('empList').insertAdjacentHTML('beforeend', empRow('', Date.now())); document.querySelector('#empList .erow:last-child input').focus()">+ Tambah karyawan</button>
+    <p class="small muted">Karyawan yang dihapus tidak bisa dipilih lagi di HP. Riwayat penjualannya tetap tersimpan di laporan.</p>
+    <button class="btn pri blk" id="empSave" onclick="saveEmployees()">Simpan untuk kedua usaha</button>`);
+};
+window.empRow=empRow;
+window.saveEmployees=async()=>{
+  const names=[], seen=new Set();
+  for(const x of document.querySelectorAll('.e-emp')){
+    const n=x.value.replace(/\s+/g,' ').trim(); if(!n) continue;
+    if(seen.has(n.toLowerCase())){ toast(`Nama "${n}" ditulis dua kali`); x.focus(); return; }
+    seen.add(n.toLowerCase()); names.push(n);
+  }
+  if(!names.length){ toast('Minimal 1 karyawan'); return; }
+  const btn=$('#empSave'); btn.disabled=true; btn.textContent='Menyimpan…';
+  try{
+    const at=Date.now();
+    await Promise.all(Object.keys(BIZ).map(b=>setDoc(doc(db,'biz',b,'meta','config'), {employees:names, updatedAt:at}, {merge:true})));
+    Object.keys(BIZ).forEach(b=>{ if(DATA[b]?.cfg) DATA[b].cfg={...DATA[b].cfg, employees:names, updatedAt:at}; });
+    closeSheet(); toast(`Tersimpan: ${names.length} karyawan. Masuk ke semua HP Mamamatcha & Tahu Kocek saat online.`, 4000);
+  }catch(e){ btn.disabled=false; btn.textContent='Coba lagi'; toast('Gagal menyimpan: '+(e.code||e)); }
+};
+
 window.openEditor=()=>{
   const D=DATA[CUR], cfg=D.cfg||DEFAULTS[CUR];
   ED={menu:JSON.parse(JSON.stringify(cfg.menu||[]))};
@@ -461,8 +498,8 @@ window.openEditor=()=>{
     <h3 style="margin:12px 0 6px">Outlet <span class="small muted" style="font-weight:400">(satu per baris)</span></h3>
     <textarea class="inp" id="edOut" rows="3">${esc((cfg.outlets||[]).join('\n'))}</textarea>
     <p class="small muted" style="margin:4px 0 0">Karyawan memilih outlet setiap hari di HP. Pilihan <b>"Outlet lain"</b> (diketik sendiri, untuk event) selalu tersedia dan tidak perlu ditulis di sini.</p>
-    <h3 style="margin:14px 0 6px">Karyawan <span class="small muted" style="font-weight:400">(satu nama per baris)</span></h3>
-    <textarea class="inp" id="edEmp" rows="4">${esc((cfg.employees||DEFAULT_EMP).join('\n'))}</textarea>
+    <h3 style="margin:14px 0 6px">Karyawan</h3>
+    <p class="small muted" style="margin:0">Nama karyawan diatur lewat tombol <b>👥 Atur karyawan</b> di dashboard dan berlaku untuk Mamamatcha & Tahu Kocek sekaligus.</p>
     <h3 style="margin:14px 0 6px">Menu & harga</h3>
     <div id="edMenu">${ED.menu.map((m,i)=>edRow(m,i)).join('')}</div>
     <button class="btn sm" onclick="edAdd()">+ Tambah menu</button>
@@ -494,8 +531,6 @@ async function edSave(){
   const mm=CUR==='mamamatcha', num=v=>parseInt(String(v||'').replace(/\D/g,''))||0;
   const outlets=[...new Set($('#edOut').value.split('\n').map(x=>x.trim()).filter(Boolean))];
   if(!outlets.length){ toast('Minimal 1 outlet'); return; }
-  const employees=[...new Set($('#edEmp').value.split('\n').map(x=>x.replace(/\s+/g,' ').trim()).filter(Boolean))];
-  if(!employees.length){ toast('Minimal 1 karyawan'); return; }
   const menu=[];
   for(const c of document.querySelectorAll('#edMenu .card')){
     const old=ED.menu[+c.dataset.i]||{}, name=c.querySelector('.e-nm').value.trim(), price=num(c.querySelector('.e-pr').value);
@@ -508,7 +543,7 @@ async function edSave(){
   }
   if(!menu.length){ toast('Minimal 1 menu'); return; }
   const pin=$('#edPin').value.replace(/\D/g,''); if(pin.length<4||pin.length>6){ toast('PIN harus 4–6 angka'); return; }
-  const cfg=DATA[CUR].cfg||{};
+  const cfg=DATA[CUR].cfg||{}, employees=(cfg.employees&&cfg.employees.length)?cfg.employees:[...DEFAULT_EMP];
   const nc={...cfg, businessName:cfg.businessName||BIZ[CUR].name, menu, outlets, employees, pin, ownerWa:$('#edWa').value.trim(),
     notes:$('#edNotes').value.split(',').map(x=>x.trim()).filter(Boolean), resetAt:cfg.resetAt||RESET_AT, updatedAt:Date.now()};
   if(!mm) nc.perPorsi={sterofoam:num($('#edPpS').value), tahu:num($('#edPpT').value)};
