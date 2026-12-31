@@ -195,6 +195,16 @@ function pickEmployee(closable){
     <input class="inp ${PICK.other?'':'hidden'}" id="pkOtherName" maxlength="40" placeholder="Ketik nama outlet / event" value="${PICK.other?esc(S.deviceOutlet):''}" style="margin-top:8px">
     <button class="btn pri blk" style="margin-top:14px" onclick="setEmployee()">Mulai jaga</button>`, {locked:!closable});
 }
+// Layar pilih nama & outlet yang sedang terbuka ikut diperbarui saat daftar dari owner baru masuk
+function refreshPick(){
+  const pn=document.getElementById('pkName'), po=document.getElementById('pkOut'); if(!pn || !po) return;
+  const emps=(S.employees&&S.employees.length)?S.employees:DEFAULT_EMPLOYEES;
+  if(PICK.name && !emps.includes(PICK.name)) PICK.name='';
+  if(!PICK.other && PICK.outlet && !S.outlets.includes(PICK.outlet)) PICK.outlet='';
+  pn.innerHTML=emps.map((e,i)=>`<button type="button" data-i="${i}" class="${PICK.name===e?'on':''}" onclick="pickName(${i})">${esc(e)}</button>`).join('');
+  po.innerHTML=S.outlets.map((o,i)=>`<button type="button" class="${!PICK.other&&PICK.outlet===o?'on':''}" onclick="pickOut(${i})">📍 ${esc(o)}</button>`).join('')
+    + `<button type="button" id="pkOther" class="${PICK.other?'on':''}" onclick="pickOut(-1)">✏️ Outlet lain</button>`;
+}
 function pickName(i){ const emps=(S.employees&&S.employees.length)?S.employees:DEFAULT_EMPLOYEES; PICK.name=emps[i];
   document.querySelectorAll('#pkName button').forEach(b=>b.classList.toggle('on', +b.dataset.i===i)); }
 function pickOut(i){
@@ -1072,7 +1082,7 @@ function applyConfig(cfg){
   if(typeof ensureRecipes==='function') ensureRecipes();
   save(K.settings,S);
   CART=CART.filter(c=>S.menu.some(m=>m.id===c.id && m.active)).map(c=>{ const m=S.menu.find(x=>x.id===c.id); return {...c, name:menuLabel(m), price:m.price}; });
-  render(); toast('Menu & pengaturan diperbarui dari owner', 3000);
+  render(); refreshPick(); toast('Menu & pengaturan diperbarui dari owner', 3000);
   ensureOutlet();
 }
 // Kiriman stok dari owner (dashboard) untuk outlet HP ini
@@ -1208,6 +1218,7 @@ const outletValid = () => !!S.deviceOutlet && (S.outlets.includes(S.deviceOutlet
 // Karyawan memilih outletnya sendiri (tanpa PIN). Kalau hanya ada 1 outlet, langsung dipilihkan.
 function ensureOutlet(){
   if(outletValid()) return false;
+  if(document.getElementById('pkOut')){ refreshPick(); return true; }   // layar pilih sudah terbuka: cukup diperbarui
   pickEmployee(false);   // outlet HP ini sudah tidak ada di daftar: pilih ulang nama & outlet
   return true;
 }
