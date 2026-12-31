@@ -30,7 +30,7 @@ function defaultSettings(){
     outlets:['Outlet Parakan', 'Outlet Alun-alun'], deviceOutlet:'', employees:[...DEFAULT_EMPLOYEES],
     menu: DEFAULT_MENU.map(([name,price],i)=>({id:'m'+(i+1), name, price, active:true})),
     menuUpdatedAt: Date.now(), menuRev: MENU_REV,
-    notes:['Less sugar','Less ice','No ice']
+    notes:[]
   };
 }
 let S = load(K.settings, null) || defaultSettings();
@@ -235,7 +235,7 @@ function vKasir(){
   const menu = S.menu.filter(m=>m.active);
   $('#main').innerHTML = installBanner() + stockBanner() + autoBanner() + `<div class="grid">${menu.map(m=>{
       const q = CART.filter(c=>c.id===m.id).reduce((a,c)=>a+c.qty,0);
-      return `<button class="item has-img" onclick="addItem('${m.id}')"><div class="pic"><div class="ph">${esc((m.name||'?').trim()[0].toUpperCase())}</div>${imgTag(m.name)}</div><div class="txt"><div class="nm">${esc(m.name)}</div><div class="pr">${rp(m.price)}</div></div>${q?`<span class="q">${q}</span>`:''}</button>`;
+      return `<button class="item has-img${q?' sel':''}" onclick="addItem('${m.id}')"><div class="pic"><div class="ph">${esc((m.name||'?').trim()[0].toUpperCase())}</div>${imgTag(m.name)}</div><div class="txt"><div class="nm">${esc(m.name)}</div><div class="pr">${rp(m.price)}</div></div>${q?`<span class="q">×${q}</span>`:''}</button>`;
     }).join('')}</div>` + (menu.length?'':'<p class="empty">Belum ada menu aktif.</p>');
 }
 function addItem(id){
@@ -254,13 +254,13 @@ function renderCartBar(){
   if(show) $('#cartInfo').textContent = `${cartQty()} cup · ${rp(cartTotal())}`;
 }
 
+const PAYICON={Tunai:'💵',QRIS:'📱',Transfer:'🏦'};
 function openCart(){
   if(!CART.length){ closeSheet(); return; }
   const rows = CART.map(c=>`
     <div class="card" style="padding:11px 12px;margin-bottom:8px">
       <div class="row"><div class="grow"><b>${esc(c.name)}</b><div class="small muted">${rp(c.price)} × ${c.qty} = <b style="color:var(--ink)">${rp(c.price*c.qty)}</b></div></div>
       <div class="qty"><button onclick="cq('${c.key}',-1)">−</button><b>${c.qty}</b><button onclick="cq('${c.key}',1)">+</button></div></div>
-      ${S.notes.length?`<div class="notes">${S.notes.map((n,ni)=>`<button class="${(c.note||'').split(', ').includes(n)?'on':''}" onclick="tn('${c.key}',${ni})">${esc(n)}</button>`).join('')}</div>`:''}
     </div>`).join('');
   const total = cartTotal();
   const quick = [...new Set([total, Math.ceil(total/5000)*5000, Math.ceil(total/10000)*10000, Math.ceil(total/50000)*50000, 50000, 100000].filter(v=>v>=total))].sort((a,b)=>a-b).slice(0,5);
@@ -268,7 +268,7 @@ function openCart(){
     <div class="total"><span>Total</span><span>${rp(total)}</span></div>
     <div class="small muted">${cartQty()} cup</div>
     <h3>Metode bayar</h3>
-    <div class="pay">${METHODS.map(m=>`<button class="${PAY.method===m?'on':''}" onclick="setMethod('${m}')">${m}</button>`).join('')}</div>
+    <div class="pay">${METHODS.map(m=>`<button class="${PAY.method===m?'on':''}" onclick="setMethod('${m}')"><i>${PAYICON[m]||''}</i>${m}</button>`).join('')}</div>
     <div id="cashBox" class="${PAY.method==='Tunai'?'':'hidden'}">
       <label class="field"><span>Uang diterima</span><input class="inp" id="paidIn" inputmode="numeric" placeholder="0" value="${PAY.paid||''}" oninput="onPaid(this)"></label>
       <div class="quick">${quick.map(v=>`<button onclick="setPaid(${v})">${v===total?'Uang pas':rp(v)}</button>`).join('')}</div>
