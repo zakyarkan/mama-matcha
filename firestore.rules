@@ -4,6 +4,15 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // Aplikasi catur Menuju 2200 (repo menuju-2200) menumpang di project ini.
+    // Hanya bisa dibuka pemiliknya. Jangan dihapus saat memperbarui aturan kasir.
+    match /catur/{uid}/{dok=**} {
+      allow read, write: if request.auth != null
+        && request.auth.uid == uid
+        && request.auth.token.email == 'zakyarkant@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
     function signedIn() { return request.auth != null; }
     function isOwner() {
       return signedIn()
