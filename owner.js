@@ -35,7 +35,7 @@ const alias = (biz, o) => (o==='Outlet 1' ? OFFICIAL[biz][0] : o);
 const POWDERS=[['matcha','Matcha'],['strawberry','Straw'],['taro','Taro'],['chocolate','Choco'],['redvelvet','R.Velvet']];
 const MM_RECIPE={'matcha og':{matcha:1},'strawberry cream matcha':{matcha:1,strawberry:1},'matcha cookies':{matcha:1},'choco matcha':{matcha:1,chocolate:1},'matcha cloud':{matcha:1},'honey matcha':{matcha:1},'coconut matcha':{matcha:1},'milk tea':{},'red velvet cloud':{matcha:1,redvelvet:1},'taro punch matcha':{matcha:1,taro:1},'pistachio matcha':{matcha:1},'pure matcha':{matcha:1},'chocolate':{chocolate:1},'strawberry':{strawberry:1},'taro':{taro:1},'red velvet':{redvelvet:1}};
 const DEFAULTS = {
-  mamamatcha: { businessName:'Mamamatcha', ownerWa:'088297788683', pin:'2903', notes:['Less sugar','Less ice','No ice'],
+  mamamatcha: { businessName:'Mamamatcha', ownerWa:'088297788683', pin:'2903', notes:[],
     menu:[['Matcha OG',13000],['Strawberry Cream Matcha',16000],['Matcha Cookies',16000],['Choco Matcha',16000],['Matcha Cloud',15000],['Honey Matcha',15000],['Coconut Matcha',15000],['Milk Tea',16000],['Red Velvet Cloud',18000],['Taro Punch Matcha',18000],['Pistachio Matcha',18000],['Pure Matcha',10000],['Chocolate',10000],['Strawberry',10000],['Taro',10000],['Red Velvet',10000]]
       .map(([name,price],i)=>({id:'m'+(i+1), name, price, active:true, recipe:{...(MM_RECIPE[name.toLowerCase()]||{})}})) },
   tahukocek: { businessName:'Tahu Kocek JIGOR', ownerWa:'088297788683', pin:'2903', notes:['Dibungkus','Makan di sini'], perPorsi:{sterofoam:1, tahu:3},
@@ -236,7 +236,7 @@ function chart7(week){
   const pts=days.map(d=>{ const k=dayKey(d), xs=week.filter(x=>x.date===k);
     return {d, k, omzet:xs.reduce((a,x)=>a+(x.omzet||0),0), count:xs.reduce((a,x)=>a+(x.count||0),0), cups:xs.reduce((a,x)=>a+(x.cups||0),0)}; });
   const tot=pts.reduce((a,p)=>a+p.omzet,0), max=niceMax(Math.max(...pts.map(p=>p.omzet)));
-  const W=640, H=230, L=52, R=10, T=22, Bt=184, slot=(W-L-R)/7, bw=Math.min(46, slot*0.56);
+  const W=380, H=200, L=48, R=6, T=22, Bt=156, slot=(W-L-R)/7, bw=Math.min(46, slot*0.56);
   const y=v=>Bt-(v/max)*(Bt-T);
   const hi=pts.reduce((m,p,i)=>p.omzet>pts[m].omzet?i:m,0);
   window.__W7=pts; window.__W7U=BIZ[CUR].unit;
@@ -244,16 +244,16 @@ function chart7(week){
   const bars=pts.map((p,i)=>{
     const cx=L+slot*i+slot/2, x=cx-bw/2, top=y(p.omzet), h=Bt-top, r=Math.min(4,h);
     const path=h>0?`<path d="M${x},${Bt} V${top+r} Q${x},${top} ${x+r},${top} H${x+bw-r} Q${x+bw},${top} ${x+bw},${top+r} V${Bt} Z" fill="var(--acc)"/>`:'';
-    const today=i===6, lab=(today||i===hi)&&p.omzet>0;
+    const today=i===6;
     return `<g class="b7" data-i="${i}" onmouseenter="tip7(${i})" onclick="tip7(${i})">${path}
       <rect x="${cx-slot/2}" y="${T-10}" width="${slot}" height="${Bt-T+40}" fill="transparent"/>
-      ${lab?`<text x="${cx}" y="${top-6}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1c232b">${short(p.omzet)}</text>`:''}
-      <text x="${cx}" y="${Bt+17}" text-anchor="middle" font-size="11.5" fill="${today?'#1c232b':'#6b7480'}" font-weight="${today?700:400}">${today?'Hari ini':DN[p.d.getDay()]}</text>
-      <text x="${cx}" y="${Bt+32}" text-anchor="middle" font-size="10.5" fill="#6b7480">${pad(p.d.getDate())}/${pad(p.d.getMonth()+1)}</text></g>`;
+      <text x="${cx}" y="${top-5}" text-anchor="middle" font-size="9.5" font-weight="${i===hi||today?700:600}" fill="#1c232b">${short(p.omzet)}</text>
+      <text x="${cx}" y="${Bt+17}" text-anchor="middle" font-size="10" fill="${today?'#1c232b':'#6b7480'}" font-weight="${today?700:400}">${today?'Hari ini':DN[p.d.getDay()]}</text>
+      <text x="${cx}" y="${Bt+32}" text-anchor="middle" font-size="9" fill="#6b7480">${pad(p.d.getDate())}/${pad(p.d.getMonth()+1)}</text></g>`;
   }).join('');
-  return `<div class="card"><div class="outhead"><h3 style="margin:0;flex:1">Omzet 7 hari terakhir</h3><span class="small muted">total <b style="color:var(--ink)">${rp(tot)}</b> · rata-rata ${rp(tot/7)}/hari</span></div>
+  return `<div class="card"><h3 style="margin:0">Omzet 7 hari terakhir</h3><div class="small muted" style="margin:2px 0 4px">Total <b style="color:var(--ink)">${rp(tot)}</b> · rata-rata ${rp(tot/7)}/hari</div>
     <div class="tip7" id="tip7">Ketuk batang untuk melihat angkanya</div>
-    <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Grafik omzet 7 hari terakhir" style="display:block" onmouseleave="tip7(-1)">${grid}<line x1="${L}" x2="${W-R}" y1="${Bt}" y2="${Bt}" stroke="#c9ced5"/>${bars}</svg>
+    <svg viewBox="0 0 ${W} ${H}" width="100%" class="ch7" role="img" aria-label="Grafik omzet 7 hari terakhir" style="display:block" onmouseleave="tip7(-1)">${grid}<line x1="${L}" x2="${W-R}" y1="${Bt}" y2="${Bt}" stroke="#c9ced5"/>${bars}</svg>
     <details class="small"><summary class="muted" style="cursor:pointer">Lihat sebagai tabel</summary>
       ${pts.map(p=>`<div class="kv"><span>${DN[p.d.getDay()]} ${fD(p.k)} <span class="muted">(${p.count} trx · ${p.cups} ${BIZ[CUR].unit})</span></span><b>${rp(p.omzet)}</b></div>`).join('')}</details></div>`;
 }
@@ -381,22 +381,21 @@ function render(){
     <div class="seg">${modes.map(([k,l])=>`<button class="${MODE===k?'on':''}" onclick="setMode('${k}')">${l}</button>`).join('')}
       <button onclick="load()" title="Muat ulang">↻</button></div>
     <p class="small muted" style="margin:-4px 0 10px">${D.rg[0]===D.rg[1]?fD(D.rg[0]):fD(D.rg[0])+' s/d '+fD(D.rg[1])} · diperbarui ${fDT(LAST)} · gabungan kedua usaha: <b>${rp(r.omzet+ro.omzet)}</b></p>
-    <div style="display:grid;grid-template-columns:1fr auto;gap:8px;margin-bottom:10px">
-      <button class="btn" onclick="openEditor()">⚙️ Menu, harga & outlet ${esc(B.name)}</button>
-      <button class="btn pri" onclick="openExport()">📥 Export Excel</button></div>
-    <button class="btn blk" style="margin-bottom:10px" onclick="openEmployees()">👥 Atur karyawan (kedua usaha)</button>
+    <div class="hero"><span>Omzet ${esc(B.name)}</span><b>${rp(r.omzet)}</b>
+      <div class="hsub">${r.count} transaksi · ${r.cups} ${U} terjual</div></div>
     <div class="stats">
-      <div class="stat big"><span>Omzet ${esc(B.name)}</span><b>${rp(r.omzet)}</b></div>
-      <div class="stat"><span>Transaksi</span><b>${r.count}</b></div>
-      <div class="stat"><span>${U==='cup'?'Cup':'Porsi'} terjual</span><b>${r.cups}</b></div>
-      <div class="stat"><span>Pengeluaran</span><b>${rp(r.expense)}</b></div>
-      <div class="stat"><span>Pendapatan bersih</span><b>${rp(r.net)}</b></div>
-      <div class="stat"><span>Tunai di laci</span><b>${rp(r.cashNet)}</b></div>
-      <div class="stat"><span>Dibatalkan</span><b>${r.voided}</b></div>
+      <div class="stat"><span>💵 Tunai di laci</span><b>${rp(r.cashNet)}</b></div>
+      <div class="stat"><span>📈 Pendapatan bersih</span><b>${rp(r.net)}</b></div>
+      <div class="stat"><span>🧾 Pengeluaran</span><b>${rp(r.expense)}</b></div>
+      <div class="stat ${r.voided?'warn':''}"><span>✕ Dibatalkan</span><b>${r.voided} trx</b></div>
     </div>
+    <div class="acts">
+      <button onclick="openEditor()"><i>⚙️</i>Menu & outlet</button>
+      <button onclick="openEmployees()"><i>👥</i>Karyawan</button>
+      <button onclick="openExport()"><i>📥</i>Excel</button></div>
     ${chart7(D.week||[])}
     <div class="card"><h3>Per outlet</h3>
-      ${outlets.length?outlets.map(([n,o])=>`<div class="kv"><span><b>${esc(n)}</b>${(D.cfg?.outlets||[]).includes(n)?'':' <span class="pill low">outlet lain</span>'}<div class="small muted">${o.count} trx · ${o.cups} ${U} · tunai di laci ${rp(o.cash-o.expense)} · sinkron ${ago(o.updatedAt)}</div></span><b>${rp(o.omzet)}</b></div>`).join(''):'<p class="muted small">Belum ada penjualan yang tersinkron di periode ini.</p>'}
+      ${outlets.length?outlets.map(([n,o])=>`<div class="kv"><span><b>${esc(n)}</b>${(D.cfg?.outlets||[]).includes(n)?'':' <span class="pill low">outlet lain</span>'}<div class="small muted">${o.count} trx · ${o.cups} ${U} · tunai di laci ${rp(o.cash-o.expense)} · sinkron ${ago(o.updatedAt)}</div></span><b class="amt">${rp(o.omzet)}</b></div>`).join(''):'<p class="muted small">Belum ada penjualan yang tersinkron di periode ini.</p>'}
     </div>
     <div class="grid2">
       <div class="card"><h3>Per metode bayar</h3>${Object.entries(r.byMethod).map(([m,v])=>`<div class="kv"><span>${m} <span class="muted small">(${v.n})</span></span><b>${rp(v.sum)}</b></div>`).join('')}</div>
@@ -519,7 +518,7 @@ window.openEditor=()=>{
       <div class="sgrid"><span>Sterofoam (pcs)</span><input class="inp" inputmode="numeric" id="edPpS" value="${cfg.perPorsi?.sterofoam??1}"></div>
       <div class="sgrid"><span>Tahu (pcs)</span><input class="inp" inputmode="numeric" id="edPpT" value="${cfg.perPorsi?.tahu??3}"></div>`}
     <h3 style="margin:14px 0 6px">Lainnya</h3>
-    <label class="small muted">Catatan cepat pesanan (pisahkan koma)</label><input class="inp" id="edNotes" value="${esc((cfg.notes||[]).join(', '))}" style="margin-bottom:8px">
+    ${mm?'':`<label class="small muted">Catatan cepat pesanan (pisahkan koma)</label><input class="inp" id="edNotes" value="${esc((cfg.notes||[]).join(', '))}" style="margin-bottom:8px">`}
     <label class="small muted">Nomor WA tujuan laporan</label><input class="inp" id="edWa" inputmode="tel" value="${esc(cfg.ownerWa||'')}" style="margin-bottom:8px">
     <label class="small muted">PIN owner di aplikasi kasir (4–6 angka)</label><input class="inp" id="edPin" inputmode="numeric" value="${esc(cfg.pin||'')}">
     <button class="btn pri blk" style="margin-top:14px" id="edSave">Simpan & terapkan ke semua outlet</button>`);
@@ -557,7 +556,7 @@ async function edSave(){
   const pin=$('#edPin').value.replace(/\D/g,''); if(pin.length<4||pin.length>6){ toast('PIN harus 4–6 angka'); return; }
   const cfg=DATA[CUR].cfg||{}, employees=(cfg.employees&&cfg.employees.length)?cfg.employees:[...DEFAULT_EMP];
   const nc={...cfg, businessName:cfg.businessName||BIZ[CUR].name, menu, outlets, employees, pin, ownerWa:$('#edWa').value.trim(),
-    notes:$('#edNotes').value.split(',').map(x=>x.trim()).filter(Boolean), resetAt:cfg.resetAt||RESET_AT, updatedAt:Date.now()};
+    notes:mm?[]:$('#edNotes').value.split(',').map(x=>x.trim()).filter(Boolean), resetAt:cfg.resetAt||RESET_AT, updatedAt:Date.now()};
   if(!mm) nc.perPorsi={sterofoam:num($('#edPpS').value), tahu:num($('#edPpT').value)};
   $('#edSave').disabled=true; $('#edSave').textContent='Menyimpan…';
   try{ await setDoc(doc(db,'biz',CUR,'meta','config'), nc); DATA[CUR].cfg=nc; closeSheet(); toast('Tersimpan. Berlaku di semua outlet saat HP online.',3500); render(); }
