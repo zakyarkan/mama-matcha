@@ -183,11 +183,20 @@ window.load=async function load(){
     ]);
     // satu outlet bisa dipakai beberapa HP: stoknya digabung (stok awal/koreksi terakhir + perubahan semua HP + kiriman owner)
     const allStocks=stockSnap.docs.map(d=>({...d.data(), outlet:alias(CUR,d.data().outlet)}));
-    const events=(evSnap&&evSnap.exists()&&evSnap.data().names)||[];
+    const ev=(evSnap&&evSnap.exists()&&evSnap.data())||{}, events=ev.names||[], hidden=ev.hidden||{}, added=ev.added||{};
+    const official=(cfgSnap.exists()&&cfgSnap.data().outlets)||[];
     const recent=(week||daily).map(d=>alias(CUR,d.outlet)).filter(Boolean);
-    const names=uniqOutlets([...((cfgSnap.exists()&&cfgSnap.data().outlets)||[]), ...events, ...allStocks.map(s=>s.outlet), ...recent]);
+    // Outlet lain/event: kartu stok tampil hanya kalau ada kegiatan (penjualan/sinkron/kiriman stok) dalam 7 hari terakhir
+    // dan belum ditutup owner sesudah kegiatan terakhir itu. Data penjualannya tetap tersimpan.
+    const last={}, bump=(n,t)=>{ const k=slugKey(n); last[k]=Math.max(last[k]||0, t||0); };
+    allStocks.forEach(s=>bump(s.outlet, s.updatedAt));
+    (week||daily).forEach(d=>bump(alias(CUR,d.outlet), d.updatedAt||new Date(d.date+'T12:00:00').getTime()));
+    events.forEach(n=>bump(n, added[slugKey(n)]));
+    const cutoff=Date.now()-7*86400000;
+    const names=uniqOutlets([...official, ...events, ...allStocks.map(s=>s.outlet), ...recent])
+      .filter(n=>official.includes(n) || ((last[slugKey(n)]||0)>=cutoff && (last[slugKey(n)]||0)>(hidden[slugKey(n)]||0)));
     const stocks=(await Promise.all(names.map(n=>sharedStock(CUR,n,allStocks)))).filter(Boolean);
-    DATA[CUR]={daily:daily.map(d=>({...d, outlet:alias(CUR,d.outlet)})), week:(week||daily), events, outNames:names, dailyOther, stocks, allStocks, shifts:shiftSnap.docs.map(d=>({...d.data(), outlet:alias(CUR,d.data().outlet), id:d.id})), cfg:cfgSnap.exists()?cfgSnap.data():null, rg};
+    DATA[CUR]={daily:daily.map(d=>({...d, outlet:alias(CUR,d.outlet)})), week:(week||daily), events, evMeta:{names:events, hidden, added}, outNames:names, dailyOther, stocks, allStocks, shifts:shiftSnap.docs.map(d=>({...d.data(), outlet:alias(CUR,d.data().outlet), id:d.id})), cfg:cfgSnap.exists()?cfgSnap.data():null, rg};
     LAST=Date.now(); render();
   }catch(e){
     console.warn(e);
@@ -413,8 +422,8 @@ function stockCard(name, s){
   const rows = s ? s.items.map(i=>{ const st=!s.init?'':i.qty<=0?'<span class="pill out">Habis</span>':i.qty<=i.low?'<span class="pill low">Menipis</span>':''; return `<div class="kv"><span>${esc(i.name)}</span><span>${st} <b>${s.init?i.qty:'–'}</b> <span class="muted small">${esc(i.unit)}</span></span></div>`; }).join('')
                  : '<p class="muted small">HP outlet ini belum pernah mengirim data stok.</p>';
   const key = slugKey(name);
-  const other=!(DATA[CUR].cfg?.outlets||[]).includes(name), isEv=(DATA[CUR].events||[]).some(n=>slugKey(n)===key);
-  return `<div class="card"><div class="outhead"><b>${esc(name)}${other?' <span class="pill low">outlet lain</span>':''}</b>${isEv?`<button class="small muted" onclick="removeEvent('${esc(key)}')" title="Hapus dari daftar">✕ hapus dari daftar</button>`:''}${s?`<span class="small muted">${s.devices>1?`gabungan ${s.devices} HP · `:''}sinkron ${ago(s.updatedAt)}</span>`:''}</div>
+  const other=!(DATA[CUR].cfg?.outlets||[]).includes(name);
+  return `<div class="card"><div class="outhead"><b>${esc(name)}${other?' <span class="pill low">outlet lain</span>':''}</b>${other?`<button class="btn sm" style="padding:4px 10px" onclick="closeOutlet('${esc(key)}')" title="Sembunyikan kartu stok ini">✕ Tutup outlet</button>`:''}${s?`<span class="small muted">${s.devices>1?`gabungan ${s.devices} HP · `:''}sinkron ${ago(s.updatedAt)}</span>`:''}</div>
     ${s && !s.init?'<p class="small" style="color:var(--red);margin:0 0 6px">Stok awal belum diisi</p>':''}${rows}
     <div style="display:flex;gap:8px;margin-top:10px">
       <button class="btn sm pri" style="flex:1" onclick="stockForm('${esc(key)}','${esc(name)}','in')">+ Tambah stok</button>
@@ -422,14 +431,17 @@ function stockCard(name, s){
     </div></div>`;
 }
 /* ---------- perangkat (HP) yang mengirim data ---------- */
+let SHOW_DEV=false;   // daftar HP disembunyikan dulu supaya dashboard rapi
+window.toggleDev=()=>{ SHOW_DEV=!SHOW_DEV; const b=document.getElementById('devBox'); if(b) b.style.display=SHOW_DEV?'block':'none'; const t=document.getElementById('devBtn'); if(t) t.textContent=SHOW_DEV?'Sembunyikan':'Tampilkan'; };
 function devicesHtml(D){
   const dev={};
   D.daily.forEach(d=>{ const x=(dev[d.deviceId] ||= {outlet:d.outlet, omzet:0, cups:0, updatedAt:0}); x.omzet+=d.omzet||0; x.cups+=d.cups||0; x.updatedAt=Math.max(x.updatedAt,d.updatedAt||0); x.outlet=d.outlet; });
   (D.allStocks||D.stocks).forEach(s=>{ const x=(dev[s.deviceId] ||= {outlet:s.outlet, omzet:0, cups:0, updatedAt:0}); x.updatedAt=Math.max(x.updatedAt,s.updatedAt||0); });
   const list=Object.entries(dev).filter(([id])=>id && id!=='undefined');
   if(!list.length) return '';
-  return `<h3 style="margin:18px 0 8px">Perangkat (HP) yang mengirim data</h3>
-    <div class="card"><p class="small muted" style="margin:0 0 6px">Kode HP sama dengan yang tertulis di Pengaturan → Sinkron online di tiap HP. Kalau ada HP uji coba, hapus datanya di sini.</p>
+  return `<div class="outhead" style="margin:18px 0 8px"><h3 style="margin:0;flex:1">Perangkat (HP) yang mengirim data <span class="small muted" style="font-weight:400">(${list.length})</span></h3>
+      <button class="btn sm" id="devBtn" onclick="toggleDev()">${SHOW_DEV?'Sembunyikan':'Tampilkan'}</button></div>
+    <div class="card" id="devBox" style="display:${SHOW_DEV?'block':'none'}"><p class="small muted" style="margin:0 0 6px">Kode HP sama dengan yang tertulis di Pengaturan → Sinkron online di tiap HP. Kalau ada HP uji coba, hapus datanya di sini.</p>
     ${list.map(([id,x])=>`<div class="kv"><span><b>${esc(x.outlet||'-')}</b> · HP …${esc(id.slice(-5))}<div class="small muted">${rp(x.omzet)} · ${x.cups} ${BIZ[CUR].unit} (periode ini) · sinkron ${ago(x.updatedAt)}</div></span>
       <button class="btn sm" style="color:var(--red);background:#fbe9ec" onclick="askDeleteDevice('${esc(id)}','${esc(x.outlet||'-')}')">Hapus data</button></div>`).join('')}</div>`;
 }
@@ -556,7 +568,10 @@ window.showShift=id=>{ const x=DATA[CUR].shifts.find(s=>s.id===id); if(!x) retur
 
 /* ---------- kirim stok ke outlet ---------- */
 /* ---------- stok untuk outlet lain / event ---------- */
-async function saveEvents(names){ await setDoc(doc(db,'biz',CUR,'meta','events'), {names, updatedAt:Date.now()}); DATA[CUR].events=names; }
+async function saveEv(patch){
+  const m={...(DATA[CUR].evMeta||{names:DATA[CUR].events||[], hidden:{}, added:{}}), ...patch, updatedAt:Date.now()};
+  await setDoc(doc(db,'biz',CUR,'meta','events'), m); DATA[CUR].evMeta=m; DATA[CUR].events=m.names;
+}
 window.openEventStock=()=>{
   const D=DATA[CUR], cfg=D.cfg?.outlets||[];
   const sugg=uniqOutlets([...(D.events||[]), ...(D.outNames||[])]).filter(n=>!cfg.includes(n));
@@ -572,12 +587,22 @@ window.goEventStock=async()=>{
   const D=DATA[CUR], key=slugKey(name);
   if((D.cfg?.outlets||[]).some(n=>slugKey(n)===key)){ toast(`${name} adalah outlet tetap, isi stoknya dari kartu outlet di atas`); return; }
   const known=(D.outNames||[]).find(n=>slugKey(n)===key)||name, s=D.stocks.find(x=>slugKey(x.outlet)===key);
-  try{ if(!(D.events||[]).some(n=>slugKey(n)===key)) await saveEvents([...(D.events||[]), known]); }catch(e){ toast('Gagal menyimpan: '+(e.code||e)); return; }
+  try{
+    const m=D.evMeta||{names:D.events||[], hidden:{}, added:{}}, hidden={...m.hidden}; delete hidden[key];
+    await saveEv({names: m.names.some(n=>slugKey(n)===key)?m.names:[...m.names, known], hidden, added:{...m.added, [key]:Date.now()}});
+  }catch(e){ toast('Gagal menyimpan: '+(e.code||e)); return; }
   if(!(D.outNames||[]).some(n=>slugKey(n)===key)) D.outNames=[...(D.outNames||[]), known];
   render(); stockForm(key, known, 'set', s&&s.init?1:0);
 };
-window.removeEvent=async key=>{
-  try{ await saveEvents((DATA[CUR].events||[]).filter(n=>slugKey(n)!==key)); toast('Dihapus dari daftar. Data penjualannya tetap ada.'); load(); }
+// Tutup outlet lain/event: hanya menyembunyikan kartu stoknya. Penjualan, laporan, grafik & Excel tidak berubah.
+window.closeOutlet=async key=>{
+  const name=(DATA[CUR].outNames||[]).find(n=>slugKey(n)===key)||key;
+  try{
+    const m=DATA[CUR].evMeta||{names:DATA[CUR].events||[], hidden:{}, added:{}};
+    await saveEv({names:m.names.filter(n=>slugKey(n)!==key), hidden:{...m.hidden, [key]:Date.now()}});
+    DATA[CUR].outNames=(DATA[CUR].outNames||[]).filter(n=>slugKey(n)!==key); render();
+    toast(`Kartu stok ${name} ditutup. Data penjualannya tetap tersimpan. Muncul lagi kalau ada penjualan baru di sana.`, 4000);
+  }
   catch(e){ toast('Gagal: '+(e.code||e)); }
 };
 window.stockForm=(key,name,mode,hasInit)=>{
